@@ -2,9 +2,9 @@ import torch
 import numpy as np
 from Models_old import MTLSynergy, MTLSynergy2, ChemBERTaEncoder, CellLineAE, DrugAE
 import Models
-from transformers import RobertaTokenizer, AutoModel
+from transformers import RobertaTokenizer, AutoModel, logging
 from Summarize_logs import remove_module_prefix
-from Summarize_viability_logs import MEAN_STDS
+from Summarize_viability_logs import MEAN_STDS, CONC_MEAN_STDS
 from static.constant import MTLSynergy_InputDim, Ver3_MTLSynergy_InputDim, Ver3_CellAE_OutputDim, CellAE_OutputDim, DrugAE_OutputDim
 from Preprocess_Data_Old import prepareCellLine, prepareDrug
 from Preprocess_Data import get_smiles, get_smiles_almanac, ALMANAC_NAMES
@@ -216,7 +216,7 @@ def run_simulation3(drug1, cell_line, cell_line_AE_path, model_path='./save/MTLS
     d1_sen_out_class = d1_sen_out_class.cpu().numpy()
     display_output_v3(drug1_sen_out= drug1_sen_out, drug1_ic50_out=ic50)
 
-def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_AE_path, model_path='./save/chp4/fold_2.pth', drug2=None, conc2=None, smiles1=False, smiles2=False):
+def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_AE_path, model_path='./save/chp4/fold_0.pth', drug2=None, conc2=None, smiles1=False, smiles2=False):
     def _sim(tokenizer, chemBERTaEncoder, cellLineAE, model, drug1_smiles, drug1_conc, drug2_smiles, drug2_conc, cell_line_features):
         # Convert the input data to tensors
         cell_line_features = torch.tensor(cell_line_features, dtype=torch.float32, device=device)
@@ -232,11 +232,12 @@ def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_
             
             cell_line_encoded = cellLineAE.encoder(cell_line_features)
             d1_con = torch.tensor([[drug1_conc]], dtype=torch.float32, device=device)
-            d2_con = torch.tensor([[drug2_conc]], dtype=torch.float32, device=device) if drug2_conc is not None else torch.tensor([[0.0]], dtype=torch.float32, device=device)
-            output = model(d1_encoded.to(device), d1_con.to(device), d2_encoded.to(device), d2_con.to(device), cell_line_encoded.unsqueeze(0).to(device))
+            d2_con = torch.tensor([[drug2_conc]], dtype=torch.float32, device=device) if drug2_smiles else d1_con
+            mono, combo = model(d1_encoded.to(device), d1_con.to(device), d2_encoded.to(device), d2_con.to(device), cell_line_encoded.unsqueeze(0).to(device))
 
-        return output
+        return mono, combo
     
+    logging.set_verbosity_error()
     chemBERTaEncoder = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
     tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
     cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
@@ -262,29 +263,49 @@ def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_
     mapping.set_index('NSC', inplace=True)
     mapping = mapping.groupby('NSC')['Name'].apply(list).to_dict()
 
+    # Prepare drug SMILES
     if not smiles1:
         drug1_smiles = get_smiles_almanac(drug1, {}, mapping)
     else:
         drug1_smiles = drug1
-    if not smiles2 and drug2 is not None:
-        drug2_smiles = get_smiles_almanac(drug2, {}, mapping)
-    else:
-        drug2_smiles = drug2
+    drug2_smiles = None
+    if drug2:
+        if not smiles2:
+            drug2_smiles = get_smiles_almanac(drug2, {}, mapping)
+        else:
+            drug2_smiles = drug2
+        if drug2_smiles is None:
+            raise ValueError(f"Drug2 SMILES not found for {drug2}")
 
     if drug1_smiles is None:
         raise ValueError(f"Drug1 SMILES not found for {drug1}")
-    if drug2_smiles is None and drug2 is not None:
-        raise ValueError(f"Drug2 SMILES not found for {drug2}")
 
+    # Prepare cell line features
     cell_line_features = prepareCellLine(cell_line)
-
+    
+    # Preprocess concentrations
+    conc1_original = conc1 * 1e6  # Convert from M to uM
+    conc2_original = conc2 * 1e6 if conc2 is not None else None
+    conc1 = np.log10(conc1 + 1e-12)
+    if drug2 is not None and conc2 is not None:
+        conc2 = np.log10(conc2 + 1e-12)
+    conc1 = (conc1 - CONC_MEAN_STDS['row'][0]) / CONC_MEAN_STDS['row'][1]
+    if drug2 is not None and conc2 is not None:
+        conc2 = (conc2 - CONC_MEAN_STDS['col'][0]) / CONC_MEAN_STDS['col'][1]
+    
     unnormalize = lambda x, mean, std: x * std + mean
+    
+    # Run simulation
     mono_pred, combo_pred = _sim(tokenizer, chemBERTaEncoder, cellLineAE, mtlSynergy, drug1_smiles, conc1, drug2_smiles, conc2, cell_line_features)
     
+    # Unnormalize predictions
     mono_pred = unnormalize(mono_pred, MEAN_STDS[0][0], MEAN_STDS[0][1])
     combo_pred = unnormalize(combo_pred, MEAN_STDS[0][0], MEAN_STDS[0][1])
 
+    ### Prepare final viability prediction
     viability_pred = mono_pred
+    
+    # If drug2 is provided, average the combo predictions
     if drug2 is not None:
         mono_pred2, combo_pred2 = _sim(tokenizer, chemBERTaEncoder, cellLineAE, mtlSynergy, drug2_smiles, conc2, drug1_smiles, conc1, cell_line_features)
         mono_pred2 = unnormalize(mono_pred2, MEAN_STDS[0][0], MEAN_STDS[0][1])
@@ -292,10 +313,10 @@ def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_
         viability_pred = (combo_pred + combo_pred2) / 2
     viability_pred = viability_pred.cpu().numpy()
     if drug2 is not None:
-        print(f"Combination Viability of {drug1} at {conc1:.4f} + {drug2} at {conc2:.4f} on {cell_line}:", viability_pred)
+        print(f"Combination Viability for {drug1} at {conc1_original:.4f} + {drug2} at {conc2_original:.4f} on {cell_line}:", viability_pred)
         return
     if drug2 is None:
-        print(f"Monotherapy Viability of {drug1} at {conc1:.4f} on {cell_line}:", viability_pred)
+        print(f"Monotherapy Viability for {drug1} at {conc1_original:.4f} on {cell_line}:", viability_pred)
         return
 
 def display_output(syn_out, drug1_sen_out, drug2_sen_out=None):
@@ -324,12 +345,11 @@ if __name__ == "__main__":
     with open('config.yaml', 'r') as f:
         config = yaml.safe_load(f)
     model_version = config.get('model_version', 4)
-    model_path = config.get('model_path', 'save/chp4/fold_2.pth')
+    model_path = config.get('model_path', 'save/chp4/fold_0.pth')
     drugAE_path = config.get('drugAE_path', 'save/AutoEncoder/DrugAE_128.pth')
     cellAE_path = config.get('cellAE_v4_path', 'save/AutoEncoder/CellLineAE_256.pth')
-    chemberta_v4_path = config.get('chemberta_v4_path', 'save/chp4/fold_2_chemberta.pth')
-    cellAE_v4_path = config.get('cellAE_v4_path', 'save/chp4/fold_2_cellLineAE.pth')
-
+    chemberta_v4_path = config.get('chemberta_v4_path', 'save/chp4/fold_0_chemberta.pth')
+    cellAE_v4_path = config.get('cellAE_v4_path', 'save/chp4/fold_0_cellLineAE.pth')
     # Argument parser
     argparser = argparse.ArgumentParser(description="Run simulation for drug synergy prediction.")
     group1 = argparser.add_mutually_exclusive_group(required=True)
@@ -352,6 +372,7 @@ if __name__ == "__main__":
     drug1_conc = args.conc1
     cell_line = args.cell_line
     drug2 = args.drug2 if args.drug2 else args.smiles2
+    drug2_conc = None
     if drug2 is not None:
         drug2 = drug2.replace('_', ' ')
         drug2_conc = args.conc2

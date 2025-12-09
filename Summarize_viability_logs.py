@@ -3,7 +3,7 @@ import ast
 from xml.parsers.expat import model
 import numpy as np
 from transformers import AutoModel
-from Preprocess_Data import get_smiles_almanac, DRUGCOMB_COMBINATION_ONLY
+from Preprocess_Data import CCLE_DRUGCOMB_FILTERED, get_smiles_almanac, DRUGCOMB_COMBINATION_ONLY
 from Preprocess_Data_Old import prepareCellLine
 import pandas as pd
 from Models import MTLSynergy3, CellLineAE
@@ -16,7 +16,9 @@ from Preprocess_Data import ALMANAC_NAMES, ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZE
 
 LABELS = ['viability']
 COLORS = ['blue']
-MEAN_STDS= [(67.67636802830089, 44.525290054033725)]
+# MEAN_STDS= [(67.67636802830089, 44.525290054033725)]
+MEAN_STDS = [(0.7352839992902591, 0.39975589376679677)]
+CONC_MEAN_STDS = {"row":(-6.7197920970955805, 1.4659372270842683), "col":(-6.595726347554845, 1.3524282006563626)}
 
 WEIGHTS = [[4096, 2048, 1024, 1024], [2048, 1024, 512, 512]]
 
@@ -72,8 +74,8 @@ def generate_plots(data):
         plt.savefig(f"fold_{fold_name}.png")
         # plt.show()
 
-def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, n=5000):
-    def _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_tokenizer, mapping):
+def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_line_df, n=5000):
+    def _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, mapping):
         s1 = get_smiles_almanac(d1, {}, mapping)
         s2 = get_smiles_almanac(d2, {}, mapping)
         try:
@@ -81,24 +83,41 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, n=5000):
         except Exception as e:
             return [False]
         print(c)
+        # c_f = cell_line_df.loc[c].values
         cell_line_features = torch.tensor(c_f, dtype=torch.float32, device=device)
         
         with torch.no_grad():
             d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
-            d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if s2 else d1_embeddings
+            d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
+            # d1_embeddings = embeddings[d1]
+            # d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
+            
+            input_ids1 = d1_embeddings["input_ids"]
+            input_ids2 = d2_embeddings["input_ids"]
+            attention_mask1 = d1_embeddings["attention_mask"]
+            attention_mask2 = d2_embeddings["attention_mask"]
             token_type_ids1 = torch.zeros_like(d1_embeddings["input_ids"].squeeze(0))
             token_type_ids2 = torch.zeros_like(d2_embeddings["input_ids"].squeeze(0))
-            d1_encoded = chembertaEncoder(input_ids=d1_embeddings['input_ids'], attention_mask=d1_embeddings['attention_mask'], token_type_ids=token_type_ids1).last_hidden_state[:,0,:]
-            d2_encoded = chembertaEncoder(input_ids=d2_embeddings['input_ids'], attention_mask=d2_embeddings['attention_mask'], token_type_ids=token_type_ids2).last_hidden_state[:,0,:]
+            d1_encoded = chembertaEncoder(input_ids=input_ids1, attention_mask=attention_mask1, token_type_ids=token_type_ids1).last_hidden_state[:,0,:]
+            d2_encoded = chembertaEncoder(input_ids=input_ids2, attention_mask=attention_mask2, token_type_ids=token_type_ids2).last_hidden_state[:,0,:]
+            d2_con = d2_con if not pd.isna(d2) else d1_con
+            # d1_con = d1_con * CONC_MEAN_STDS['row'][1] + CONC_MEAN_STDS['row'][0]
+            # d2_con = d2_con * CONC_MEAN_STDS['col'][1] + CONC_MEAN_STDS['col'][0] if s2 else d1_con
+            # d1_con = torch.pow(10.0, d1_con) - 1e-12
+            # d2_con = torch.pow(10.0, d2_con) - 1e-12 if s2 else d1_con
 
             cell_line_encoded = cellLineAE.encoder(cell_line_features)
-            mono, combo = model(d1_encoded.to(device), d1_con.to(device), d2_encoded.to(device), d2_con.to(device), cell_line_encoded.unsqueeze(0).to(device))
+            unnormalize = lambda x, mean, std: (x * std) + mean
+            mono, combo = model(d1_encoded.to(device), d1_con, d2_encoded.to(device), d2_con, cell_line_encoded.unsqueeze(0).to(device))
+            # mono = unnormalize(mono, MEAN_STDS[0][0], MEAN_STDS[0][1])
+            # combo = unnormalize(combo, MEAN_STDS[0][0], MEAN_STDS[0][1])
 
         return mono, combo
 
 
     oneil_almanac_df = pd.read_csv(
-        ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED,
+        # './data/oneil_almanac_ccle_filtered.csv',
+        './data/oneil_almanac_ccle_filtered_normalized.csv',
         delimiter=",",
         dtype={
             "drug_row": str,
@@ -114,7 +133,7 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, n=5000):
     mapping.set_index('NSC', inplace=True)
     mapping = mapping.groupby('NSC')['Name'].apply(list).to_dict()
     
-    oneil_almanac_df = oneil_almanac_df[oneil_almanac_df['drug_col'].notna()]
+    # oneil_almanac_df = oneil_almanac_df[oneil_almanac_df['drug_col'].notna()]
     sample = oneil_almanac_df.sample(n=n)
     pred_and_true = {}
     for row in sample.itertuples():
@@ -123,19 +142,25 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, n=5000):
         d2 = row.drug_col
         d2_con = torch.tensor([[row.conc_col]], dtype=torch.float32, device=device)
         c = row.cell_line_name
-        mono_pred, combo_pred = _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_tokenizer, mapping)
-        if not combo_pred[0]:
-            continue
+        mono_pred, combo_pred = _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_tokenizer,embeddings, mapping)
+        viability_pred = combo_pred.item()
+        if pd.isna(d2):
+            viability_pred = mono_pred.item()
+            print(f"Mono prediction for {d1} on {c}: {viability_pred}, True: {row.viability}")
         
         pred_and_true['d1'] = pred_and_true.get('d1', []) + [d1]
         pred_and_true['d2'] = pred_and_true.get('d2', []) + [d2]
         pred_and_true['c'] = pred_and_true.get('c', []) + [c]
-        pred_and_true['pred_viability'] = pred_and_true.get('pred_viability', []) + [combo_pred.item()]
+        pred_and_true['pred_viability'] = pred_and_true.get('pred_viability', []) + [viability_pred]
         pred_and_true['viability'] = pred_and_true.get('viability', []) + [row.viability]
     
+    mean, std = MEAN_STDS[0]
+    true_vals = (np.array(pred_and_true['viability']) * std) + mean
+    pred_vals = (np.array(pred_and_true['pred_viability']) * std) + mean
+
     plt.figure(figsize=(8,8))
-    plt.scatter(pred_and_true['viability'], pred_and_true['pred_viability'], label='viability', color='blue')
-    pcc = np.corrcoef(pred_and_true['viability'], pred_and_true['pred_viability'])[0, 1]
+    plt.scatter(true_vals, pred_vals, label='viability', color='blue')
+    pcc = np.corrcoef(true_vals, pred_vals)[0, 1]
     plt.title(f'Viability Prediction (PCC: {pcc:.2f})')
     plt.axline((0,0), slope=1, color='red', linestyle='--', label='PCC Line')
     plt.axis('equal')
@@ -239,12 +264,14 @@ if __name__ == "__main__":
     tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
     cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
     mtlSynergy = MTLSynergy3(WEIGHTS[0], input_dim=MTLSynergy_InputDim+2).to(device)
+    embeddings = torch.load('./data/oneil_almanac_embeddings.pt', map_location=device)
+    cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
 
-    cellLineAE_state_dict = torch.load('./save/chp4/fold_2_cellLineAE.pth', map_location=device)
+    cellLineAE_state_dict = torch.load('./save/r/fold_0_cellLineAE.pth', map_location=device)
     cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
-    chemberta_state_dict = torch.load('./save/chp4/fold_2_chemberta.pth', map_location=device)
+    chemberta_state_dict = torch.load('./save/r/fold_0_chemberta.pth', map_location=device)
     chemberta_state_dict = remove_module_prefix(chemberta_state_dict)
-    mtl_state_dict = torch.load("./save/chp4/fold_2.pth", map_location=device)
+    mtl_state_dict = torch.load("./save/r/fold_0.pth", map_location=device)
     mtl_state_dict = remove_module_prefix(mtl_state_dict)
 
 
@@ -255,7 +282,7 @@ if __name__ == "__main__":
     chemberta_model.load_state_dict(chemberta_state_dict)
     chemberta_model.eval()
 
-    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, n=1000)
+    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, n=70)
 
 # log_dir = './logs/slurm-65944783.out'
 

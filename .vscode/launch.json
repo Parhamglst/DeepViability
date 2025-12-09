@@ -1,0 +1,25 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python Debugger: run_simulation",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "python3",
+            "program": "${workspaceFolder}/run_simulation.py",
+            "args": [
+                "-d1",
+                "oxaliplatin",
+                "-c1",
+                "0.00000076",
+                "-d2",
+                "pyronaridine",
+                "-c2",
+                "0.000015",
+                "-c",
+                "FaDu"
+            ],
+            "console": "integratedTerminal"
+        }
+    ]
+}

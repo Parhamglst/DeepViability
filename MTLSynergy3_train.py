@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import torch.nn as nn
 from torch import profiler
-from utils.tools import CategoricalCrossEntropyLoss, EarlyStopping, GradNormController
+from utils.tools import CategoricalCrossEntropyLoss, EarlyStopping
 from torch.nn import MSELoss
 from sklearn.model_selection import KFold, train_test_split
 from torch.utils.data import DataLoader
@@ -109,8 +109,10 @@ def train(
 
         input_ids_row_list, attn_mask_row_list, token_type_ids_row_list = [], [], []
         input_ids_col_list, attn_mask_col_list, token_type_ids_col_list = [], [], []
-
-        for drug_row, drug_col in zip(d_row, d_col):
+        conc_row_fixed = []
+        conc_col_fixed = []
+        mono_mask = []
+        for drug_row, c_r, drug_col, c_c in zip(d_row, conc_row, d_col, conc_col):
             # Process drug_row
             row_embedding = drug_embeddings[drug_row]
             input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
@@ -118,12 +120,19 @@ def train(
             token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
             # Process drug_col, with fallback to drug_row if NaN
-            col_embedding = (
-                row_embedding if drug_col == "nan" else drug_embeddings[drug_col]
-            )
+            if drug_col == 'nan':
+                # Monotherapy: same drug, same concentration
+                col_embedding = row_embedding
+                c_c = c_r
+                mono_mask.append(True)
+            else:
+                col_embedding = drug_embeddings[drug_col]
+                mono_mask.append(False)
             input_ids_col_list.append(col_embedding["input_ids"].squeeze(0))
             attn_mask_col_list.append(col_embedding["attention_mask"].squeeze(0))
             token_type_ids_col_list.append(torch.zeros_like(col_embedding["input_ids"].squeeze(0)))
+            conc_row_fixed.append(c_r)
+            conc_col_fixed.append(c_c)
 
         input_ids_row = torch.stack(input_ids_row_list).to(device)
         attn_mask_row = torch.stack(attn_mask_row_list).to(device)
@@ -131,8 +140,11 @@ def train(
         attn_mask_col = torch.stack(attn_mask_col_list).to(device)
         token_type_ids_row = torch.stack(token_type_ids_row_list).to(device)
         token_type_ids_col = torch.stack(token_type_ids_col_list).to(device)
-        conc_row = conc_row.to(device).float().unsqueeze(1)
-        conc_col = conc_col.to(device).float().unsqueeze(1)
+        conc_row = torch.tensor(conc_row_fixed, dtype=torch.float32, device=device).unsqueeze(1)
+        conc_col = torch.tensor(conc_col_fixed, dtype=torch.float32, device=device).unsqueeze(1)
+        mono_mask = torch.tensor(mono_mask, dtype=torch.bool, device=device)
+
+
 
         
         optimizer.zero_grad()
@@ -160,7 +172,6 @@ def train(
         supervised_loss = torch.sum(weighted_losses)
 
         # Boundary-consistency
-        mono_mask = torch.tensor([dc == "nan" for dc in d_col], device=device)
         combo_mask = ~mono_mask
 
         consistency_losses = []
@@ -216,8 +227,10 @@ def evaluate(
             input_ids_col_list, attn_mask_col_list = [], []
             token_type_ids_row_list = []
             token_type_ids_col_list = []
-
-            for drug_row, drug_col in zip(d_row, d_col):
+            conc_row_fixed = []
+            conc_col_fixed = []
+            mono_mask = []
+            for drug_row, c_r, drug_col, c_c in zip(d_row, conc_row, d_col, conc_col):
                 # Process drug_row
                 row_embedding = drug_embeddings[drug_row]
                 input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
@@ -225,12 +238,19 @@ def evaluate(
                 token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
                 # Process drug_col, with fallback to drug_row if NaN
-                col_embedding = (
-                    row_embedding if drug_col == "nan" else drug_embeddings[drug_col]
-                )
+                if drug_col == 'nan':
+                    # Monotherapy: same drug, same concentration
+                    col_embedding = row_embedding
+                    c_c = c_r
+                    mono_mask.append(True)
+                else:
+                    col_embedding = drug_embeddings[drug_col]
+                    mono_mask.append(False)
                 input_ids_col_list.append(col_embedding["input_ids"].squeeze(0))
                 attn_mask_col_list.append(col_embedding["attention_mask"].squeeze(0))
                 token_type_ids_col_list.append(torch.zeros_like(col_embedding["input_ids"].squeeze(0)))
+                conc_row_fixed.append(c_r)
+                conc_col_fixed.append(c_c)
 
             input_ids_row = torch.stack(input_ids_row_list).to(device)
             attn_mask_row = torch.stack(attn_mask_row_list).to(device)
@@ -238,8 +258,9 @@ def evaluate(
             attn_mask_col = torch.stack(attn_mask_col_list).to(device)
             token_type_ids_row = torch.stack(token_type_ids_row_list).to(device)
             token_type_ids_col = torch.stack(token_type_ids_col_list).to(device)
-            conc_row = conc_row.to(device).float().unsqueeze(1)
-            conc_col = conc_col.to(device).float().unsqueeze(1)
+            conc_row = torch.tensor(conc_row_fixed, dtype=torch.float32, device=device).unsqueeze(1)
+            conc_col = torch.tensor(conc_col_fixed, dtype=torch.float32, device=device).unsqueeze(1)
+            mono_mask = torch.tensor(mono_mask, dtype=torch.bool, device=device)
 
 
 
@@ -267,7 +288,6 @@ def evaluate(
             supervised_loss = torch.sum(weighted_losses)
 
             # Boundary-consistency
-            mono_mask = torch.tensor([dc == "nan" for dc in d_col], device=device)
             combo_mask = ~mono_mask
 
             consistency_losses = []
@@ -287,8 +307,8 @@ def evaluate(
                 "Combo": np.var(pred_combo.detach().cpu().numpy()),
             }
             print(
-                f"Validation - Mono Var: {true_var['Mono']:.4f}, Predicted Var: {pred_var['Mono']:.4f}, "
-                f"Combo Var: {true_var['Combo']:.4f}, Predicted Var: {pred_var['Combo']:.4f}, "
+                f"Validation - Mono Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Mono']:.4f}, "
+                f"Combo Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Combo']:.4f}, "
             )
 
     return total_loss_epoch / len(val_loader), total_loss / len(val_loader)
@@ -340,6 +360,8 @@ def main():
             "viability": float,
         },
     )
+    drugcomb_df['conc_col'].fillna(0.0, inplace=True)
+    print(drugcomb_df['drug_col'].unique())
 
     cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
     drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
@@ -616,11 +638,10 @@ def main():
                     f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss}",
                     flush=True,
                 )
-            # Call early stopping only on rank 0
             if is_main:
                 model_es(val_loss, model, chemberta_model, cellLineAE, outer_save_path, local_rank)
 
-            # Broadcast early_stop status from rank 0 to all ranks
+            # Broadcast early_stop flag
             stop_tensor = torch.tensor([1 if model_es.early_stop else 0], device=device)
             dist.broadcast(stop_tensor, src=0)
             should_stop = stop_tensor.item() == 1
@@ -630,6 +651,7 @@ def main():
                 if is_main:
                     print("Early stopping triggered (synced across ranks).")
                 break
+
         # Load the best model
         dist.barrier()
         state_dict = torch.load(outer_save_path, map_location=device)

@@ -448,7 +448,15 @@ def fit_dose_response():
 
 def prepareCellLine():
     cell_line_df = pd.read_csv(CELL_LINES_GENES_FILTERED, index_col=0)
-    cell_line_df = cell_line_df.apply(lambda x: (x - x.mean()) / x.std(), axis=0)
+    means = cell_line_df.mean()
+    stds = cell_line_df.std()
+    stats = pd.DataFrame({
+        "feature": cell_line_df.columns,
+        "mean": means.values,
+        "std": stds.values,
+    })
+    stats.to_json("./data/cell_line_params.json", orient="records", indent=2)
+    cell_line_df = (cell_line_df - means) / stds
     cell_line_df.to_csv(CELL_LINES_GENES_FILTERED_NORMALIZED)
     return
 
@@ -842,7 +850,10 @@ def filter_almanac():
 
 def combine_all():
     db1 = pd.read_csv(ONEIL_FILTERED, dtype={"drug_row": str, "drug_col": str})
-    db2 = pd.read_csv(ALMANAC_FILTERED, dtype={"drug_row": str, "drug_col": str})
+    db2 = pd.read_csv(ALMANAC_FILTERED, dtype={"drug_row": str, "drug_col": str, "conc_row": float, "conc_col": float, "viability": float})
+    db1[["conc_row", "conc_col"]] = db1[["conc_row", "conc_col"]].mul(1e-6)
+    db2["viability"] = db2["viability"].mul(0.01)
+    
     combined = pd.concat([db1, db2], ignore_index=True)
     combined.to_csv(ONEIL_ALMANAC, index=False)
     
@@ -864,14 +875,36 @@ def cell_line_filter_oneil_almanac():
     
 def normalize_oneil_almanac():
     db = pd.read_csv(ONEIL_ALMANAC_CCLE_FILTERED, dtype={"drug_row": str, "drug_col": str})
-    with open("./data/oneil_almanac_params.txt", "a") as f:
+    with open("./data/oneil_almanac_params.txt", "w") as f:
         for col in ["viability"]:
             mean, std = db[col].mean(), db[col].std()
             f.write(f"{col} mean: {mean}\n")
             f.write(f"{col} std: {std}\n")
             db[col] = (db[col] - mean) / std
     db.to_csv(ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED, index=False)
+    
+def normalize_concentrations():
+    db = pd.read_csv(ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED, dtype={"conc_row": float, "conc_col": float, "drug_row": str, "drug_col": str})
+    db['conc_row'] = pd.to_numeric(db['conc_row'], errors='coerce')
+    db['conc_col'] = pd.to_numeric(db['conc_col'], errors='coerce')
+    db['conc_row'] = np.log10(db['conc_row'] + 1e-12)
+    db['conc_col'] = np.log10(db['conc_col'] + 1e-12)
+    mean_row, std_row = db['conc_row'].mean(), db['conc_row'].std()
+    mean_col, std_col = db['conc_col'].mean(), db['conc_col'].std()
+
+    with open("./data/oneil_almanac_conc_params.txt", "w") as f:
+        f.write(f"conc_row mean: {mean_row}\n")
+        f.write(f"conc_row std: {std_row}\n")
+        f.write(f"conc_col mean: {mean_col}\n")
+        f.write(f"conc_col std: {std_col}\n")
+
+    db['conc_row'] = (db['conc_row'] - mean_row) / std_row
+    db['conc_col'] = (db['conc_col'] - mean_col) / std_col
+    db.to_csv(ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED, index=False)
 
 
 if __name__ == '__main__':
+   combine_all()
+   cell_line_filter_oneil_almanac()
    normalize_oneil_almanac()
+   normalize_concentrations()

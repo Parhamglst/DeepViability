@@ -12,3 +12,4 @@ plots/*
 logs/*
 test*
 *.png
+heatmap.py

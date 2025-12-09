@@ -6,6 +6,7 @@ from scipy.optimize import curve_fit
 from scipy.spatial.distance import cdist
 from scipy.optimize import linear_sum_assignment
 from pubchempy import get_compounds
+import json
 
 
 CCLE_EXPRESSION_FULL = './data/CCLE_expression_full.csv'
@@ -64,14 +65,24 @@ def prepareDrug(smiles):
 
 def prepareCellLine(cellLine):
     cellLine = re.sub(r"[-. ]", "", cellLine)
-    sample_info = pd.read_csv('./data/sample_info.csv')
+    global _SAMPLE_INFO_CACHE
+    if '_SAMPLE_INFO_CACHE' not in globals() or _SAMPLE_INFO_CACHE is None:
+        _SAMPLE_INFO_CACHE = pd.read_csv('./data/sample_info.csv')
+    sample_info = _SAMPLE_INFO_CACHE
     depmap_id = name_to_depmap(cellLine, sample_info)
-    cellLineDf = pd.read_csv(CELL_LINES_GENES_FILTERED)
-    cellLineDf.set_index('Unnamed: 0', inplace=True)
+    global _CELL_LINE_FEATURES_CACHE
+    if '_CELL_LINE_FEATURES_CACHE' not in globals() or _CELL_LINE_FEATURES_CACHE is None:
+        _CELL_LINE_FEATURES_CACHE = pd.read_csv(CELL_LINES_GENES_FILTERED)
+        _CELL_LINE_FEATURES_CACHE.set_index('Unnamed: 0', inplace=True)
+    cellLineDf = _CELL_LINE_FEATURES_CACHE
     cellLineFeatures = cellLineDf.loc[depmap_id]
-    meanStds = pd.read_csv(CELL_LINES_MEAN_STD)
-    for i in range(len(cellLineFeatures)):
-        cellLineFeatures.iloc[i] = (cellLineFeatures.iloc[i] - meanStds['mean'].iloc[i]) / meanStds['std'].iloc[i]
+    global _CELL_LINE_STATS_CACHE
+    if '_CELL_LINE_STATS_CACHE' not in globals() or _CELL_LINE_STATS_CACHE is None:
+        _CELL_LINE_STATS_CACHE = pd.read_json("./data/cell_line_params.json")
+        _CELL_LINE_STATS_CACHE.set_index('feature', inplace=True)
+    meanStds = _CELL_LINE_STATS_CACHE
+    stats = meanStds.loc[cellLineFeatures.index]
+    cellLineFeatures = (cellLineFeatures - stats['mean']) / stats['std']
     return np.array(cellLineFeatures)
 
 def normalizeCellLineData(cellLineDf, meanStdDf):
@@ -277,4 +288,5 @@ def remove_ensembl(name, regex=r"(.*)\("):
 # drugsMeanStd = pd.read_csv(CELL_LINES_MEAN_STD)
 # normalizeCellLineData(ccleFiltered, drugsMeanStd)
 
-reconstructCellLineDataset()
+if __name__ == '__main__':
+    pass
