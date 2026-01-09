@@ -146,7 +146,9 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_li
         viability_pred = combo_pred.item()
         if pd.isna(d2):
             viability_pred = mono_pred.item()
-            print(f"Mono prediction for {d1} on {c}: {viability_pred}, True: {row.viability}")
+            print(f"Mono prediction for {d1} on {c}: {viability_pred * MEAN_STDS[0][1] + MEAN_STDS[0][0]}, True: {row.viability * MEAN_STDS[0][1] + MEAN_STDS[0][0]}")
+        else:
+            print(f"Combo prediction for {d1} and {d2} on {c}: {viability_pred * MEAN_STDS[0][1] + MEAN_STDS[0][0]}, True: {row.viability * MEAN_STDS[0][1] + MEAN_STDS[0][0]}")
         
         pred_and_true['d1'] = pred_and_true.get('d1', []) + [d1]
         pred_and_true['d2'] = pred_and_true.get('d2', []) + [d2]
@@ -267,11 +269,11 @@ if __name__ == "__main__":
     embeddings = torch.load('./data/oneil_almanac_embeddings.pt', map_location=device)
     cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
 
-    cellLineAE_state_dict = torch.load('./save/r/fold_0_cellLineAE.pth', map_location=device)
+    cellLineAE_state_dict = torch.load('./save/d/fold_0_cellLineAE.pth', map_location=device)
     cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
-    chemberta_state_dict = torch.load('./save/r/fold_0_chemberta.pth', map_location=device)
+    chemberta_state_dict = torch.load('./save/d/fold_0_chemberta.pth', map_location=device)
     chemberta_state_dict = remove_module_prefix(chemberta_state_dict)
-    mtl_state_dict = torch.load("./save/r/fold_0.pth", map_location=device)
+    mtl_state_dict = torch.load("./save/d/fold_0.pth", map_location=device)
     mtl_state_dict = remove_module_prefix(mtl_state_dict)
 
 
@@ -282,7 +284,7 @@ if __name__ == "__main__":
     chemberta_model.load_state_dict(chemberta_state_dict)
     chemberta_model.eval()
 
-    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, n=70)
+    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, n=1000)
 
 # log_dir = './logs/slurm-65944783.out'
 

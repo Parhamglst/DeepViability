@@ -6,9 +6,9 @@ import numpy as np
 import pandas as pd
 import torch.nn as nn
 from torch import profiler
-from utils.tools import CategoricalCrossEntropyLoss, EarlyStopping
+from utils.tools import CategoricalCrossEntropyLoss, EarlyStopping, GradNormController
 from torch.nn import MSELoss
-from sklearn.model_selection import KFold, train_test_split
+from sklearn.model_selection import KFold, train_test_split, StratifiedGroupKFold
 from torch.utils.data import DataLoader
 from torch.optim import AdamW
 from transformers import (
@@ -47,8 +47,8 @@ hyper_parameters_candidate = [
 ]
 
 patience = 3
-epochs = 25
-batch_size = 2
+epochs = 40
+batch_size = 16
 
 
 def cleanup_ddp():
@@ -120,7 +120,7 @@ def train(
             token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
             # Process drug_col, with fallback to drug_row if NaN
-            if drug_col == 'nan':
+            if drug_col == 'nan' or pd.isna(drug_col):
                 # Monotherapy: same drug, same concentration
                 col_embedding = row_embedding
                 c_c = c_r
@@ -238,7 +238,7 @@ def evaluate(
                 token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
                 # Process drug_col, with fallback to drug_row if NaN
-                if drug_col == 'nan':
+                if drug_col == 'nan' or pd.isna(drug_col):
                     # Monotherapy: same drug, same concentration
                     col_embedding = row_embedding
                     c_c = c_r
@@ -306,10 +306,10 @@ def evaluate(
                 "Mono": np.var(pred_mono.detach().cpu().numpy()),
                 "Combo": np.var(pred_combo.detach().cpu().numpy()),
             }
-            print(
-                f"Validation - Mono Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Mono']:.4f}, "
-                f"Combo Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Combo']:.4f}, "
-            )
+            # print(
+            #    f"Validation - Mono Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Mono']:.4f}, "
+            #    f"Combo Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Combo']:.4f}, "
+            #)
 
     return total_loss_epoch / len(val_loader), total_loss / len(val_loader)
 
@@ -345,7 +345,6 @@ def main():
         print(f"Running on rank {rank} with world size {world_size}")
     
     
-    kf_outer = KFold(n_splits=3, shuffle=True, random_state=42)
     outer_results = []
 
     drugcomb_df = pd.read_csv(
@@ -361,7 +360,9 @@ def main():
         },
     )
     drugcomb_df['conc_col'].fillna(0.0, inplace=True)
-    print(drugcomb_df['drug_col'].unique())
+    
+    sgkf_outer = StratifiedGroupKFold(n_splits=3, shuffle=True, random_state=42)
+    sgkf_inner = StratifiedGroupKFold(n_splits=3, shuffle=True, random_state=42)
 
     cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
     drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
@@ -370,7 +371,7 @@ def main():
     cell_path = CellAE_SaveBase + str(CellAE_OutputDim) + ".pth"
 
 
-    for outer_fold, (train_val_idx, test_idx) in enumerate(kf_outer.split(drugcomb_df)):
+    for outer_fold, (train_val_idx, test_idx) in enumerate(sgkf_outer.split(drugcomb_df, y=drugcomb_df['cell_line_name'], groups=drugcomb_df['group'])):
         if is_main:
             print(f"Outer Fold {outer_fold+1}")
 
@@ -387,10 +388,8 @@ def main():
                     "--- Hyper parameters " + str(hp_i) + ":" + str(hyper_parameters) + " ---"
                 )
 
-            # Set up 4-Fold Inner Cross Validation
-            kf_inner = KFold(n_splits=3, shuffle=True, random_state=42)
             inner_results = []
-            for inner_fold, (train_idx, val_idx) in enumerate(kf_inner.split(train_val_df)):
+            for inner_fold, (train_idx, val_idx) in enumerate(sgkf_inner.split(train_val_df, y=train_val_df['cell_line_name'], groups=train_val_df['group'])):
                 inner_save_path = (
                     f"{MTLSynergy_SaveBase}inner_fold_{outer_fold}_{inner_fold}.pth"
                 )
