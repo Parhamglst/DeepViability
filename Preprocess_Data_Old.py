@@ -1,5 +1,4 @@
 import pandas as pd
-from rdkit.Chem import MolFromSmiles, rdFingerprintGenerator, Descriptors
 import numpy as np
 import re
 from scipy.optimize import curve_fit
@@ -24,6 +23,7 @@ CHEMBL_MAPPINGS = './data/chembl_uniprot_mapping.txt'
 
 
 def reconstructDrugDataset(input_file):
+    from rdkit.Chem import MolFromSmiles, rdFingerprintGenerator, Descriptors
     # Read the Excel file
     nci = pd.read_excel(input_file, skiprows=4)
 
@@ -38,6 +38,7 @@ def reconstructDrugDataset(input_file):
     return
 
 def prepareDrug(smiles):
+    from rdkit.Chem import MolFromSmiles, rdFingerprintGenerator, Descriptors
     # Convert SMILES to RDKit molecules
     molecule = MolFromSmiles(smiles)
     
@@ -143,6 +144,7 @@ def name_to_depmap(name, sample_info_df):
 
 
 def morganFingerprints(molecules):
+    from rdkit.Chem import MolFromSmiles, rdFingerprintGenerator, Descriptors
     # Convert Morgan fingerprints to bit vectors
     morgan_generator = rdFingerprintGenerator.GetMorganGenerator(radius=3, fpSize=1024)
     morgan_fingerprints = molecules.apply(lambda mol: np.array(morgan_generator.GetFingerprint(mol), dtype=int))
@@ -166,6 +168,7 @@ def morganFingerprints(molecules):
     return fingerprint_df
 
 def molDescriptors(molecules):
+    from rdkit.Chem import MolFromSmiles, rdFingerprintGenerator, Descriptors
     descriptors = []
     for mol in molecules:
         descriptors.append([desc[1](mol) for desc in Descriptors.descList])
@@ -194,6 +197,7 @@ def zscore(df: pd.DataFrame):
     return (df - df.mean()) / df.std()
     
 def find_common_descriptor_columns(molecules):
+    from rdkit.Chem import MolFromSmiles, rdFingerprintGenerator, Descriptors
     descriptors = []
     for mol in molecules:
         descriptors.append([desc[1](mol) for desc in Descriptors.descList])

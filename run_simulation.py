@@ -243,12 +243,10 @@ def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_
     cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
     mtlSynergy = Models.MTLSynergy3(WEIGHTS[0], input_dim=MTLSynergy_InputDim+2).to(device)
 
-    cellLineAE_state_dict = torch.load(cell_line_AE_path, map_location=device)
-    cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
-    chemberta_state_dict = torch.load(chemberta_path, map_location=device)
-    chemberta_state_dict = remove_module_prefix(chemberta_state_dict)
-    mtl_state_dict = torch.load(model_path, map_location=device)
-    mtl_state_dict = remove_module_prefix(mtl_state_dict)
+    state_dict = torch.load(model_path, map_location=device)
+    cellLineAE_state_dict = state_dict['cellline']
+    chemberta_state_dict = state_dict['chemberta']
+    mtl_state_dict = state_dict['model']
 
 
     chemBERTaEncoder.load_state_dict(chemberta_state_dict)

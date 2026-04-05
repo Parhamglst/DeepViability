@@ -3,140 +3,109 @@ import ast
 from xml.parsers.expat import model
 import numpy as np
 from transformers import AutoModel
-from Preprocess_Data import CCLE_DRUGCOMB_FILTERED, get_smiles_almanac, DRUGCOMB_COMBINATION_ONLY
-from Preprocess_Data_Old import prepareCellLine
 import pandas as pd
 from Models import MTLSynergy3, CellLineAE
 import torch
 from transformers import RobertaTokenizer
 from static.constant import Ver3_CellAE_OutputDim, Ver3_MTLSynergy_InputDim, CellAE_OutputDim, MTLSynergy_InputDim
-import matplotlib.pyplot as plt
 from collections import OrderedDict
-from Preprocess_Data import ALMANAC_NAMES, ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED
+from sklearn.model_selection import KFold, train_test_split, StratifiedGroupKFold
+from scipy.stats import pearsonr
+from Preprocess_Data import get_smiles_almanac
 
 LABELS = ['viability']
 COLORS = ['blue']
 # MEAN_STDS= [(67.67636802830089, 44.525290054033725)]
-MEAN_STDS = [(0.7352839992902591, 0.39975589376679677)]
-CONC_MEAN_STDS = {"row":(-6.7197920970955805, 1.4659372270842683), "col":(-6.595726347554845, 1.3524282006563626)}
-
+MEAN_STDS = [(0.8093590938007934, 0.2833376605816117)]
+CONC_MEAN_STDS = {"row":(-6.684833699284862, 1.4511271191680821), "col":(-6.5907407633068615, 1.3426503384743953)}
 WEIGHTS = [[4096, 2048, 1024, 1024], [2048, 1024, 512, 512]]
+CCLE_DRUGCOMB_FILTERED = './data/CCLE_DrugComb_filtered.csv'
+ALMANAC_NAMES = './data/ALMANAC_names.csv'
+CELL_LINES_GENES_FILTERED = './data/CCLE_genes_filtered.csv'
+ONEIL_ALMANAC_EMBEDDINGS = './data/oneil_almanac_embeddings.pt'
 
 
-def parse_individual_val_losses(file_content):
-    data = {}
-    cur_fold = 0
-    for line in file_content.splitlines():
-        if "Outer Fold" in line:
-            # Extract fold number
-            match = re.search(r"Outer Fold (\d+)", line)
-            if match:
-                fold_number = match.group(1)
-                if fold_number not in data:
-                    data[fold_number] = {label: [] for label in LABELS}
-                    cur_fold = fold_number
-                    
-        elif "Val Loss:" in line or "Test Loss:" in line:
-            # Extract validation losses
-            match = re.search(r"Val Loss: (.+)]", line)
-            if not match:
-                match = re.search(r"Test Loss: (.+)]", line)
-            if match:
-                losses = match.group(1).strip()[1:].split(' ')
-                losses = [float(loss.strip()) for loss in losses if loss.strip()]
-                for label, loss in zip(LABELS, losses):
-                    data[cur_fold][label].append(loss)
-    return data
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f"Using device: {device}")
+
+def name_to_depmap(name, sample_info_df):
+    try:
+        return sample_info_df[sample_info_df['stripped_cell_line_name'].str.lower() == name.lower()].iloc[0]['DepMap_ID']
+    except:
+        raise ValueError('Cell line not found in sample info file')
+
+def prepareCellLine(cellLine):
+    cellLine = re.sub(r"[-. ]", "", cellLine)
+    global _SAMPLE_INFO_CACHE
+    if '_SAMPLE_INFO_CACHE' not in globals() or _SAMPLE_INFO_CACHE is None:
+        _SAMPLE_INFO_CACHE = pd.read_csv('./data/sample_info.csv')
+    sample_info = _SAMPLE_INFO_CACHE
+    depmap_id = name_to_depmap(cellLine, sample_info)
+    global _CELL_LINE_FEATURES_CACHE
+    if '_CELL_LINE_FEATURES_CACHE' not in globals() or _CELL_LINE_FEATURES_CACHE is None:
+        _CELL_LINE_FEATURES_CACHE = pd.read_csv(CELL_LINES_GENES_FILTERED)
+        _CELL_LINE_FEATURES_CACHE.set_index('Unnamed: 0', inplace=True)
+    cellLineDf = _CELL_LINE_FEATURES_CACHE
+    cellLineFeatures = cellLineDf.loc[depmap_id]
+    global _CELL_LINE_STATS_CACHE
+    if '_CELL_LINE_STATS_CACHE' not in globals() or _CELL_LINE_STATS_CACHE is None:
+        _CELL_LINE_STATS_CACHE = pd.read_json("./data/cell_line_params.json")
+        _CELL_LINE_STATS_CACHE.set_index('feature', inplace=True)
+    meanStds = _CELL_LINE_STATS_CACHE
+    stats = meanStds.loc[cellLineFeatures.index]
+    cellLineFeatures = (cellLineFeatures - stats['mean']) / stats['std']
+    return np.array(cellLineFeatures)
+
+
+def _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, mapping):
+    s1 = get_smiles_almanac(d1, {}, mapping)
+    s2 = get_smiles_almanac(d2, {}, mapping)
+    try:
+        c_f = prepareCellLine(c)
+    except Exception as e:
+        return [False]
+    print(c)
+    # c_f = cell_line_df.loc[c].values
+    cell_line_features = torch.tensor(c_f, dtype=torch.float32, device=device)
     
-
-def generate_plots(data):
-    """
-    Generates plots for the parsed validation losses data.
-
-    Args:
-        data (dict): The dictionary containing hyperparameter configurations and their validation losses.
-    """
-
-    for fold_name, losses in data.items():
-        plt.figure(figsize=(18, 12))
-        for label, epoch_losses in losses.items():
-            mean_std = MEAN_STDS[LABELS.index(label)]
-            mean = mean_std[0]
-            std = mean_std[1]
-            epoch_losses = [loss * std + mean for loss in epoch_losses]
-            plt.plot(epoch_losses[:-1], marker='o', label=label, color=COLORS[LABELS.index(label)])
-            plt.axhline(y=epoch_losses[-1], color=COLORS[LABELS.index(label)], linestyle=':', label=f'Test Loss: {epoch_losses[-1]:.2f}')
-        plt.title(f"Validation Losses for fold {fold_name}")
-        plt.xlabel("Epoch")
-        plt.ylabel("Validation Loss")
-        plt.legend()
-        plt.grid()
-        plt.savefig(f"fold_{fold_name}.png")
-        # plt.show()
-
-def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_line_df, n=5000):
-    def _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, mapping):
-        s1 = get_smiles_almanac(d1, {}, mapping)
-        s2 = get_smiles_almanac(d2, {}, mapping)
-        try:
-            c_f = prepareCellLine(c)
-        except Exception as e:
-            return [False]
-        print(c)
-        # c_f = cell_line_df.loc[c].values
-        cell_line_features = torch.tensor(c_f, dtype=torch.float32, device=device)
+    with torch.no_grad():
+        d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
+        d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
+        # d1_embeddings = embeddings[d1]
+        # d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
         
-        with torch.no_grad():
-            d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
-            d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
-            # d1_embeddings = embeddings[d1]
-            # d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
-            
-            input_ids1 = d1_embeddings["input_ids"]
-            input_ids2 = d2_embeddings["input_ids"]
-            attention_mask1 = d1_embeddings["attention_mask"]
-            attention_mask2 = d2_embeddings["attention_mask"]
-            token_type_ids1 = torch.zeros_like(d1_embeddings["input_ids"].squeeze(0))
-            token_type_ids2 = torch.zeros_like(d2_embeddings["input_ids"].squeeze(0))
-            d1_encoded = chembertaEncoder(input_ids=input_ids1, attention_mask=attention_mask1, token_type_ids=token_type_ids1).last_hidden_state[:,0,:]
-            d2_encoded = chembertaEncoder(input_ids=input_ids2, attention_mask=attention_mask2, token_type_ids=token_type_ids2).last_hidden_state[:,0,:]
-            d2_con = d2_con if not pd.isna(d2) else d1_con
-            # d1_con = d1_con * CONC_MEAN_STDS['row'][1] + CONC_MEAN_STDS['row'][0]
-            # d2_con = d2_con * CONC_MEAN_STDS['col'][1] + CONC_MEAN_STDS['col'][0] if s2 else d1_con
-            # d1_con = torch.pow(10.0, d1_con) - 1e-12
-            # d2_con = torch.pow(10.0, d2_con) - 1e-12 if s2 else d1_con
+        input_ids1 = d1_embeddings["input_ids"]
+        input_ids2 = d2_embeddings["input_ids"]
+        attention_mask1 = d1_embeddings["attention_mask"]
+        attention_mask2 = d2_embeddings["attention_mask"]
+        token_type_ids1 = torch.zeros_like(d1_embeddings["input_ids"].squeeze(0))
+        token_type_ids2 = torch.zeros_like(d2_embeddings["input_ids"].squeeze(0))
+        d1_encoded = chembertaEncoder(input_ids=input_ids1, attention_mask=attention_mask1, token_type_ids=token_type_ids1).last_hidden_state[:,0,:]
+        d2_encoded = chembertaEncoder(input_ids=input_ids2, attention_mask=attention_mask2, token_type_ids=token_type_ids2).last_hidden_state[:,0,:]
+        d2_con = d2_con if not pd.isna(d2) else d1_con
+        # d1_con, d2_con = torch.log10(d1_con + 1e-12), torch.log10(d2_con + 1e-12)
+        # d1_con, d2_con = (d1_con - CONC_MEAN_STDS["row"][0]) / CONC_MEAN_STDS["row"][1], (d2_con - CONC_MEAN_STDS["col"][0]) / CONC_MEAN_STDS["col"][1]
 
-            cell_line_encoded = cellLineAE.encoder(cell_line_features)
-            unnormalize = lambda x, mean, std: (x * std) + mean
-            mono, combo = model(d1_encoded.to(device), d1_con, d2_encoded.to(device), d2_con, cell_line_encoded.unsqueeze(0).to(device))
-            # mono = unnormalize(mono, MEAN_STDS[0][0], MEAN_STDS[0][1])
-            # combo = unnormalize(combo, MEAN_STDS[0][0], MEAN_STDS[0][1])
+        cell_line_encoded = cellLineAE.encoder(cell_line_features)
+        unnormalize = lambda x, mean, std: (x * std) + mean
+        mono, combo = model(d1_encoded.to(device), d1_con, d2_encoded.to(device), d2_con, cell_line_encoded.unsqueeze(0).to(device))
+        # mono = unnormalize(mono, MEAN_STDS[0][0], MEAN_STDS[0][1])
+        # combo = unnormalize(combo, MEAN_STDS[0][0], MEAN_STDS[0][1])
 
-        return mono, combo
+    return mono, combo
 
-
-    oneil_almanac_df = pd.read_csv(
-        # './data/oneil_almanac_ccle_filtered.csv',
-        './data/oneil_almanac_ccle_filtered_normalized.csv',
-        delimiter=",",
-        dtype={
-            "drug_row": str,
-            "conc_row": float,
-            "drug_col": str,
-            "conc_col": float,
-            "cell_line_name": str,
-            "viability": float,
-        },
-    )
+def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_line_df, df, n=1000):
+    import matplotlib.pyplot as plt
     mapping = pd.read_csv(ALMANAC_NAMES, delimiter='\t', dtype={"NSC": str, "Name": str})
     mapping['NSC'] = mapping['NSC'].str.strip()
     mapping.set_index('NSC', inplace=True)
     mapping = mapping.groupby('NSC')['Name'].apply(list).to_dict()
     
     # oneil_almanac_df = oneil_almanac_df[oneil_almanac_df['drug_col'].notna()]
-    sample = oneil_almanac_df.sample(n=n)
+    sampled_df = df.sample(n=n)
     pred_and_true = {}
-    for row in sample.itertuples():
+    for row in sampled_df.itertuples():
+        print(f"Predicting row {row.Index}/{len(df)}")
         d1 = row.drug_row
         d1_con = torch.tensor([[row.conc_row]], dtype=torch.float32, device=device)
         d2 = row.drug_col
@@ -146,16 +115,11 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_li
         viability_pred = combo_pred.item()
         if pd.isna(d2):
             viability_pred = mono_pred.item()
-            print(f"Mono prediction for {d1} on {c}: {viability_pred * MEAN_STDS[0][1] + MEAN_STDS[0][0]}, True: {row.viability * MEAN_STDS[0][1] + MEAN_STDS[0][0]}")
-        else:
-            print(f"Combo prediction for {d1} and {d2} on {c}: {viability_pred * MEAN_STDS[0][1] + MEAN_STDS[0][0]}, True: {row.viability * MEAN_STDS[0][1] + MEAN_STDS[0][0]}")
-        
         pred_and_true['d1'] = pred_and_true.get('d1', []) + [d1]
         pred_and_true['d2'] = pred_and_true.get('d2', []) + [d2]
         pred_and_true['c'] = pred_and_true.get('c', []) + [c]
         pred_and_true['pred_viability'] = pred_and_true.get('pred_viability', []) + [viability_pred]
         pred_and_true['viability'] = pred_and_true.get('viability', []) + [row.viability]
-    
     mean, std = MEAN_STDS[0]
     true_vals = (np.array(pred_and_true['viability']) * std) + mean
     pred_vals = (np.array(pred_and_true['pred_viability']) * std) + mean
@@ -172,71 +136,145 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_li
     plt.grid()
     plt.savefig('viability_pcc.png')
 
-        
-def remove_validation_lines(input_file, output_file):
-    """
-    Reads an input file and writes its content to an output file,
-    skipping any lines that start with 'Validation'.
 
-    Args:
-        input_file (str): The path to the file to read from.
-        output_file (str): The path to the file to write to.
-    """
-    try:
-        with open(input_file, 'r') as infile, open(output_file, 'w') as outfile:
-            # Iterate over each line in the input file
-            for line in infile:
-                if 'Epoch' in line or 'Train' in line or 'Val Loss:' in line or 'Weighted Val Loss' in line:
-                    # If the line contains 'Epoch', write it to the new file.
-                    outfile.write(line)
-        
-        print(f"Successfully processed the file.")
-        print(f"Lines not containing 'Epoch', 'Train', or 'Val Loss:' were removed.")
-        print(f"The cleaned content is saved in '{output_file}'.")
+def predict_viabilities_multi_gpu(
+    model,
+    cellLineAE,
+    chembertaEncoder,
+    drug_tokenizer,
+    df,
+    drug_embeddings,
+    batch_size=256
+):
+    num_gpus = torch.cuda.device_count()
+    main_device = torch.device("cuda:0" if num_gpus > 0 else "cpu")
 
-    except FileNotFoundError:
-        print(f"Error: The file '{input_file}' was not found.")
-    except Exception as e:
-        print(f"An unexpected error occurred: {e}")       
+    if num_gpus > 1:
+        print(f"{num_gpus} GPUs available.")
+        model = torch.nn.DataParallel(model)
+        chembertaEncoder = torch.nn.DataParallel(chembertaEncoder)
+        cellLineAE = torch.nn.DataParallel(cellLineAE)
 
+    model.to(main_device).eval()
+    chembertaEncoder.to(main_device).eval()
+    cellLineAE.to(main_device).eval()
 
-def clean_log_data(log_data):
-    """
-    Removes specific validation lines from a string of log data using regex.
+    cell_cache = {}
+    encoder = cellLineAE.module.encoder if num_gpus > 1 else cellLineAE.encoder
 
-    Args:
-        log_data: A string containing the log data, which can be multi-lined.
+    with torch.no_grad():
+        for c in df['cell_line_name'].unique():
+            c_f = prepareCellLine(c)
+            c_tensor = torch.tensor(
+                c_f, dtype=torch.float32, device=main_device
+            ).unsqueeze(0)
+            cell_cache[c] = encoder(c_tensor)
 
-    Returns:
-        A string with the specified validation lines removed.
-    """
-    
-    # This regex pattern is constructed to match the target lines exactly.
-    # - `^` anchors the match to the beginning of a line.
-    # - `\d+\.\d+` matches the floating-point numbers.
-    # - `$` anchors the match to the end of a line.
-    # This combination ensures that only lines containing this exact structure
-    # and nothing more are targeted for removal.
-    pattern_to_remove = re.compile(
-        r"^Validation - Synergy Var: \d+\.\d+, "
-        r"Predicted Var: \d+\.\d+, "
-        r"RI Var: \d+\.\d+, "
-        r"Predicted Var: \d+\.\d+, "
-        r"IC50 Var: \d+\.\d+, "
-        r"Predicted Var: \d+\.\d+$"
-    )
-    # Split the input string into a list of individual lines.
-    lines = log_data.splitlines()
+    df = df.copy()
+    # df['conc_row_n'] = np.log10(pd.to_numeric(df['conc_row'], errors='coerce') + 1e-12)
+    # df['conc_col_n'] = np.log10(pd.to_numeric(df['conc_col'], errors='coerce') + 1e-12)
 
-    # Create a new list, keeping only the lines that do NOT match the pattern.
-    # A line is kept if `pattern_to_remove.search(line)` returns None.
-    filtered_lines = [line for line in lines if not pattern_to_remove.search(line)]
+    # df['conc_row_n'] = (
+    #     df['conc_row_n'] - CONC_MEAN_STDS['row'][0]
+    # ) / CONC_MEAN_STDS['row'][1]
 
-    # Join the remaining lines back into a single string.
-    cleaned_data = "\n".join(filtered_lines)
-    
-    return cleaned_data
+    # df['conc_col_n'] = (
+    #     df['conc_col_n'] - CONC_MEAN_STDS['col'][0]
+    # ) / CONC_MEAN_STDS['col'][1]
 
+    preds = []
+
+    for i in range(0, len(df), batch_size):
+        batch = df.iloc[i:i + batch_size]
+
+        input_ids_row, attn_row, tti_row = [], [], []
+        input_ids_col, attn_col, tti_col = [], [], []
+        conc_row, conc_col, mono_mask = [], [], []
+
+        for _, row in batch.iterrows():
+            d1 = str(row['drug_row'])
+            d2 = row['drug_col']
+
+            is_mono = (
+                pd.isna(d2)
+                or row['conc_col'] == 0
+                or row['drug_row'] == row['drug_col']
+            )
+
+            # Drug row
+            emb_row = drug_embeddings[d1]
+            input_ids_row.append(emb_row["input_ids"].squeeze(0))
+            attn_row.append(emb_row["attention_mask"].squeeze(0))
+            tti_row.append(torch.zeros_like(emb_row["input_ids"].squeeze(0)))
+
+            # Drug col
+            if is_mono:
+                emb_col = emb_row
+            else:
+                emb_col = drug_embeddings[str(d2)]
+
+            input_ids_col.append(emb_col["input_ids"].squeeze(0))
+            attn_col.append(emb_col["attention_mask"].squeeze(0))
+            tti_col.append(torch.zeros_like(emb_col["input_ids"].squeeze(0)))
+
+            c_r = row['conc_row']
+            c_c = row['conc_col'] if not is_mono else row['conc_row']
+
+            conc_row.append(c_r)
+            conc_col.append(c_c)
+            mono_mask.append(is_mono)
+
+        # Stack tensors
+        input_ids_row = torch.stack(input_ids_row).to(main_device)
+        attn_row = torch.stack(attn_row).to(main_device)
+        tti_row = torch.stack(tti_row).to(main_device)
+
+        input_ids_col = torch.stack(input_ids_col).to(main_device)
+        attn_col = torch.stack(attn_col).to(main_device)
+        tti_col = torch.stack(tti_col).to(main_device)
+
+        conc_row = torch.tensor(conc_row, dtype=torch.float32, device=main_device).unsqueeze(1)
+        conc_col = torch.tensor(conc_col, dtype=torch.float32, device=main_device).unsqueeze(1)
+
+        mono_mask = torch.tensor(mono_mask, dtype=torch.bool, device=main_device)
+
+        cell_encs = torch.cat(
+            [cell_cache[c] for c in batch['cell_line_name']],
+            dim=0
+        )
+
+        with torch.no_grad():
+            d1_enc = chembertaEncoder(
+                input_ids=input_ids_row,
+                attention_mask=attn_row,
+                token_type_ids=tti_row
+            ).last_hidden_state[:, 0, :]
+
+            d2_enc = chembertaEncoder(
+                input_ids=input_ids_col,
+                attention_mask=attn_col,
+                token_type_ids=tti_col
+            ).last_hidden_state[:, 0, :]
+
+            pred_mono, pred_combo = model(
+                d1_enc, conc_row, d2_enc, conc_col, cell_encs
+            )
+
+            batch_preds = torch.where(
+                mono_mask,
+                pred_mono.view(-1),
+                pred_combo.view(-1)
+            )
+
+        preds.extend(batch_preds.cpu().numpy())
+
+    # preds = np.array(preds)
+    # preds = preds * MEAN_STDS[0][1] + MEAN_STDS[0][0]
+
+    df['predicted_viability'] = preds
+    df.drop(columns=['conc_row_n', 'conc_col_n'], inplace=True)
+
+    return df
 
 
 def remove_module_prefix(state_dict):
@@ -250,18 +288,7 @@ def remove_module_prefix(state_dict):
             new_state_dict[key] = value
     return new_state_dict
 
-
-# # LOG_FILE = './slurm-62968403.txt'
-# # NUM_TASKS = 8
-# # with open(LOG_FILE, 'r') as file:
-# #     log_content = file.read()
-# #     data = parse_individual_val_losses(log_content)
-# #     generate_plots(data)
-
-# PCC main
-if __name__ == "__main__":
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
+def load_models(path, fold=0):
     chemberta_model = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
     tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
     cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
@@ -269,12 +296,10 @@ if __name__ == "__main__":
     embeddings = torch.load('./data/oneil_almanac_embeddings.pt', map_location=device)
     cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
 
-    cellLineAE_state_dict = torch.load('./save/d/fold_0_cellLineAE.pth', map_location=device)
-    cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
-    chemberta_state_dict = torch.load('./save/d/fold_0_chemberta.pth', map_location=device)
-    chemberta_state_dict = remove_module_prefix(chemberta_state_dict)
-    mtl_state_dict = torch.load("./save/d/fold_0.pth", map_location=device)
-    mtl_state_dict = remove_module_prefix(mtl_state_dict)
+    state_dict = torch.load(f'{path}/fold_{fold}.pth', map_location=device)
+    cellLineAE_state_dict = state_dict['cellline']
+    chemberta_state_dict = state_dict['chemberta']
+    mtl_state_dict = state_dict['model']
 
 
     mtlSynergy.load_state_dict(mtl_state_dict)
@@ -283,13 +308,48 @@ if __name__ == "__main__":
     cellLineAE.eval()
     chemberta_model.load_state_dict(chemberta_state_dict)
     chemberta_model.eval()
+    return mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df
 
-    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, n=1000)
+def mono_and_split(df, split):
+    mono = df[
+        df['drug_col'].isna() |
+        (df['conc_col'] == 0) |
+        (df['drug_row'] == df['drug_col'])
+    ]
+    return pd.concat([mono, split])
 
-# log_dir = './logs/slurm-65944783.out'
+def split_mono_combo(df):
+    mono = df[
+        df['drug_col'].isna() |
+        (df['conc_col'] == 0) |
+        (df['drug_row'] == df['drug_col'])
+    ]
+    combo = df.drop(mono.index)
+    return mono, combo
 
-# with open(log_dir, 'r') as file:
-#     with open('./logs/slurm-65944783_cleaned.out', 'w') as cleaned_file:
-#         log_content = file.read()
-#         cleaned_log = clean_log_data(log_content)
-#         cleaned_file.write(cleaned_log)
+# PCC main
+if __name__ == "__main__":
+    oneil_almanac_df = pd.read_csv(
+        # './data/oneil_almanac_ccle_filtered.csv',
+        # './data/oneil_almanac_ccle_filtered_normalized.csv',
+        # './data/processed_loewe_data_mt.csv',
+        # './data/mono_second_split.csv',
+        './data/second_fold_test_data.csv',
+        delimiter=",",
+        dtype={
+            "drug_row": str,
+            "conc_row": float,
+            "drug_col": str,
+            "conc_col": float,
+            "cell_line_name": str,
+            "viability": float,
+        },
+    )
+    mono, combo = split_mono_combo(oneil_almanac_df)
+    drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
+    model_path = "./save/chp5"
+    mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=1)
+    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
+    # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=combo, n=1000)
+    # pred_df = predict_viabilities_multi_gpu(mtlSynergy, cellLineAE, chemberta_model, tokenizer, oneil_almanac_df, drug_embeddings, batch_size=128)
+    # pred_df.to_csv('./data/oneil_almanac_ccle_filtered_predictions.csv', index=False)

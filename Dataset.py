@@ -110,14 +110,15 @@ class mainDataset(Dataset):
 
     def __getitem__(self, idx):
         data = self.summary.iloc[idx]
-        d_row, d_col, cell_line, conc_row, conc_col, viability = (
+        d_row, d_col, cell_line, conc_row, conc_col, is_mono, viability = (
             data["drug_row"],
             data["drug_col"],
             data["cell_line_name"],
             data["conc_row"],
             data["conc_col"],
+            data["is_mono"],
             data["viability"],
         )
         d_col = str(d_col)
         c_exp = np.array(self.cell_lines.loc[cell_line])
-        return (d_row, conc_row, d_col, conc_col, c_exp), (np.array(viability))
+        return (d_row, conc_row, d_col, conc_col, c_exp, is_mono), (np.array(viability))

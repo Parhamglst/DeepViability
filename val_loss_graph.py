@@ -113,8 +113,8 @@ def plot_session(session, out_dir: Path, idx: int):
 def main():
     ap = argparse.ArgumentParser(description='Plot Val Losses per session from slurm log.')
     # Fix default: look in project root beside this script
-    ap.add_argument('logfile', nargs='?', default=str(Path(__file__).resolve().parent / 'slurm-65944783-cleaned.out'),
-                    help='Path to the slurm output log (default: ./slurm-65944783-cleaned.out)')
+    ap.add_argument('logfile', nargs='?', default=str(Path(__file__).resolve().parent / 'slurm-25439964.out'),
+                    help='Path to the slurm output log (default: ./slurm-25439964.out)')
     ap.add_argument('--out', default='plots', help='Output directory for PNGs (default: ./plots)')
     args = ap.parse_args()
 

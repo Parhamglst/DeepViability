@@ -20,6 +20,25 @@
                 "FaDu"
             ],
             "console": "integratedTerminal"
+        },
+        {
+            "name": "MTLSynergy3 (Distributed Debug)",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "python3",
+            "program": "${workspaceFolder}/MTLSynergy3_train1.py",
+            "args": [
+                "--weight_dir=."
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "env": {
+                "RANK": "0",
+                "LOCAL_RANK": "0",
+                "WORLD_SIZE": "1",
+                "MASTER_ADDR": "localhost",
+                "MASTER_PORT": "29501"
+            }
         }
     ]
 }

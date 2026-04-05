@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-c1_values=(0.00000007 0.00000012 0.00000019 0.00000030 0.00000048 0.00000076 0.00000122 0.00000195 0.00000313 0.00000500 0.00000800)
-c2_values=(0.0000002 0.0000006 0.0000017 0.000005 0.000015 0.000045 0.000135)
+c1_values=(3e-10 3e-9 3e-8)
+c2_values=(1e-6 1e-5 1e-4)
 
 for c1 in "${c1_values[@]}"; do
     for c2 in "${c2_values[@]}"; do
-        python run_simulation.py -d1 oxaliplatin -d2 Pyronaridine -c FaDu -c1 "$c1" -c2 "$c2"
+        if [[ "$c1" == "0.000000" ]]; then
+            python run_simulation.py -d1 Docetaxel -c MCF7 -c1 "$c2"
+        fi
+        if [[ "$c2" == "0.000000" ]]; then
+            python run_simulation.py -d1 Fluorouracil -c MCF7 -c1 "$c1"
+        fi
+        if [[ "$c1" != "0.000000" && "$c2" != "0.000000" ]]; then
+            python run_simulation.py -d1 Docetaxel -d2 Fluorouracil -c MCF7 -c1 "$c1" -c2 "$c2"
+        fi
     done
 done

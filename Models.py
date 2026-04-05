@@ -209,6 +209,12 @@ class MTLSynergy3(Module):
         mono_out = self.mono_out(d1_sen)
 
         return  mono_out.squeeze(-1), combo_out.squeeze(-1)
+
+class LossWeighter(Module):
+    def __init__(self, num_tasks=2):
+        super().__init__()
+        self.log_vars = torch.nn.Parameter(torch.zeros(num_tasks))
+    def forward(self): return self.log_vars
     
 def chemprop_chemberta():
     pass

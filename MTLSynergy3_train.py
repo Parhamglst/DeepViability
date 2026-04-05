@@ -37,7 +37,7 @@ from torch.utils.data.distributed import DistributedSampler
 
 
 CCLE_DRUGCOMB_FILTERED = "./data/CCLE_DrugComb_filtered.csv"
-ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED = "./data/oneil_almanac_ccle_filtered_normalized.csv"
+ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED_GROUPED = './data/oneil_almanac_ccle_filtered_normalized_grouped.csv'
 ONEIL_ALMANAC_EMBEDDINGS = "./data/oneil_almanac_embeddings.pt"
 NUM_TASKS = 2
 
@@ -102,7 +102,7 @@ def train(
     cellLineEncoder.train()
     total_loss_epoch = np.zeros(NUM_TASKS)
     for batch in train_loader:
-        (d_row, conc_row, d_col, conc_col, c_exp), (viability) = batch
+        (d_row, conc_row, d_col, conc_col, c_exp, is_mono), (viability) = batch
 
         c_exp = c_exp.to(device).float()
         viability = viability.to(device).float()
@@ -112,7 +112,7 @@ def train(
         conc_row_fixed = []
         conc_col_fixed = []
         mono_mask = []
-        for drug_row, c_r, drug_col, c_c in zip(d_row, conc_row, d_col, conc_col):
+        for drug_row, c_r, drug_col, c_c, i_m in zip(d_row, conc_row, d_col, conc_col, is_mono):
             # Process drug_row
             row_embedding = drug_embeddings[drug_row]
             input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
@@ -120,7 +120,7 @@ def train(
             token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
             # Process drug_col, with fallback to drug_row if NaN
-            if drug_col == 'nan' or pd.isna(drug_col):
+            if i_m.item() == 1:
                 # Monotherapy: same drug, same concentration
                 col_embedding = row_embedding
                 c_c = c_r
@@ -156,7 +156,7 @@ def train(
         d_col_embeddings = chemBERTa_model(
             input_ids=input_ids_col, attention_mask=attn_mask_col, token_type_ids=token_type_ids_col
         ).last_hidden_state[:, 0, :]
-        c_embeddings = cellLineEncoder(c_exp)
+        c_embeddings = cellLineEncoder.module.encode(c_exp)
 
         pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
@@ -215,7 +215,7 @@ def evaluate(
 
     with torch.no_grad():
         for batch in val_loader:
-            (d_row, conc_row, d_col, conc_col, c_exp), (viability) = batch
+            (d_row, conc_row, d_col, conc_col, c_exp, is_mono), (viability) = batch
 
             true_var = {
                 "Viability": np.var(viability.detach().cpu().numpy()),
@@ -230,7 +230,7 @@ def evaluate(
             conc_row_fixed = []
             conc_col_fixed = []
             mono_mask = []
-            for drug_row, c_r, drug_col, c_c in zip(d_row, conc_row, d_col, conc_col):
+            for drug_row, c_r, drug_col, c_c, i_m in zip(d_row, conc_row, d_col, conc_col, is_mono):
                 # Process drug_row
                 row_embedding = drug_embeddings[drug_row]
                 input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
@@ -238,7 +238,7 @@ def evaluate(
                 token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
                 # Process drug_col, with fallback to drug_row if NaN
-                if drug_col == 'nan' or pd.isna(drug_col):
+                if i_m.item() == 1:
                     # Monotherapy: same drug, same concentration
                     col_embedding = row_embedding
                     c_c = c_r
@@ -272,7 +272,7 @@ def evaluate(
                 input_ids=input_ids_col, attention_mask=attn_mask_col, token_type_ids=token_type_ids_col
             ).last_hidden_state[:, 0, :]
 
-            c_embeddings = cellLineEncoder(c_exp)
+            c_embeddings = cellLineEncoder.module.encode(c_exp)
 
             pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
@@ -348,7 +348,7 @@ def main():
     outer_results = []
 
     drugcomb_df = pd.read_csv(
-        ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED,
+        ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED_GROUPED,
         delimiter=",",
         dtype={
             "drug_row": str,
@@ -356,6 +356,7 @@ def main():
             "drug_col": str,
             "conc_col": float,
             "cell_line_name": str,
+            "is_mono": int,
             "viability": float,
         },
     )
@@ -371,7 +372,7 @@ def main():
     cell_path = CellAE_SaveBase + str(CellAE_OutputDim) + ".pth"
 
 
-    for outer_fold, (train_val_idx, test_idx) in enumerate(sgkf_outer.split(drugcomb_df, y=drugcomb_df['cell_line_name'], groups=drugcomb_df['group'])):
+    for outer_fold, (train_val_idx, test_idx) in enumerate(sgkf_outer.split(drugcomb_df, y=drugcomb_df['is_mono'], groups=drugcomb_df['group'])):
         if is_main:
             print(f"Outer Fold {outer_fold+1}")
 
@@ -389,15 +390,18 @@ def main():
                 )
 
             inner_results = []
-            for inner_fold, (train_idx, val_idx) in enumerate(sgkf_inner.split(train_val_df, y=train_val_df['cell_line_name'], groups=train_val_df['group'])):
+            for inner_fold, (train_idx, val_idx) in enumerate(sgkf_inner.split(train_val_df, y=train_val_df['is_mono'], groups=train_val_df['group'])):
                 inner_save_path = (
                     f"{MTLSynergy_SaveBase}inner_fold_{outer_fold}_{inner_fold}.pth"
                 )
                 if is_main:
                     print(f"Inner Fold {inner_fold+1}")
 
-                train_subset = train_val_df.iloc[train_idx]
-                val_subset = train_val_df.iloc[val_idx]
+                train_subset = train_val_df.iloc[train_idx].copy()
+                val_subset = train_val_df.iloc[val_idx].copy()
+                
+                mono_train = train_subset[train_subset['is_mono'] == 1]
+                train_subset = pd.concat([train_subset, mono_train, mono_train, mono_train], ignore_index=True)
 
                 train_dataset = mainDataset(train_subset, cell_line_df)
                 val_dataset = mainDataset(val_subset, cell_line_df)
@@ -477,7 +481,7 @@ def main():
                         model,
                         drug_embeddings,
                         chemberta_model,
-                        cellLineAE.module.encoder,
+                        cellLineAE,
                         train_loader,
                         optimizer,
                         mse,
@@ -488,31 +492,41 @@ def main():
                         model,
                         drug_embeddings,
                         chemberta_model,
-                        cellLineAE.module.encoder,
+                        cellLineAE,
                         val_loader,
                         mse,
                         log_vars,
                         device
                     )
+                    val_loss_mean = ddp_reduce_mean(val_loss)
+                    stop = torch.tensor(0, device=device)
+                    if dist.get_rank() == 0:
+                        model_es(
+                            val_loss_mean,
+                            model,
+                            chemberta_model,
+                            cellLineAE,
+                            log_vars,
+                            inner_save_path
+                        )
+                        if model_es.early_stop:
+                            stop.fill_(1)
+
+                    # --- BROADCAST STOP SIGNAL ---
+                    dist.broadcast(stop, src=0)
+                    should_break = (stop.item() == 1 or epoch == epochs - 1)
+                    if should_break:
+                        if dist.get_rank() == 0:
+                            best_val_loss = model_es.best_loss
+                            inner_results.append(best_val_loss)
+                    dist.barrier()
+                    if should_break:
+                        break
                     if is_main:
                         print(
                             f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss}",
                             flush=True,
                         )
-                    if is_main:
-                        model_es(val_loss, model, chemberta_model, cellLineAE, inner_save_path, local_rank)
-
-                    # Broadcast early_stop flag to all ranks
-                    stop_tensor = torch.tensor([1 if model_es.early_stop else 0], device=device)
-                    dist.broadcast(stop_tensor, src=0)
-                    should_stop = stop_tensor.item() == 1
-
-                    dist.barrier()
-                    if should_stop or epoch == epochs - 1:
-                        best_val_loss = model_es.best_loss
-                        if is_main:
-                            inner_results.append(best_val_loss)
-                        break
 
             dist.barrier()
             if is_main:
@@ -534,6 +548,9 @@ def main():
             train_val_df, test_size=0.2, random_state=42
         )
 
+        mono_train = train_subset[train_subset['is_mono'] == 1]
+        train_subset = pd.concat([train_subset, mono_train, mono_train, mono_train], ignore_index=True)
+        
         final_train_dataset = mainDataset(train_subset, cell_line_df)
         final_val_dataset = mainDataset(val_subset, cell_line_df)
         final_test_dataset = mainDataset(test_df, cell_line_df)
@@ -613,7 +630,7 @@ def main():
                 model,
                 drug_embeddings,
                 chemberta_model,
-                cellLineAE.module.encoder,
+                cellLineAE,
                 final_train_loader,
                 optimizer,
                 mse,
@@ -625,44 +642,95 @@ def main():
                 model,
                 drug_embeddings,
                 chemberta_model,
-                cellLineAE.module.encoder,
+                cellLineAE,
                 final_val_loader,
                 mse,
                 log_vars,
                 device
             )
+
+            # --- SYNCHRONIZE VALIDATION LOSS ---
             val_loss_mean = ddp_reduce_mean(val_loss)
+
+            # --- EARLY STOP ONLY ON GLOBAL RANK 0 ---
+            stop = torch.tensor(0, device=device)
+
+            if dist.get_rank() == 0:
+                model_es(
+                    val_loss_mean,
+                    model,
+                    chemberta_model,
+                    cellLineAE,
+                    log_vars,
+                    outer_save_path
+                )
+                if model_es.early_stop:
+                    stop.fill_(1)
+
+            # --- BROADCAST STOP SIGNAL ---
+            dist.broadcast(stop, src=0)
+            should_break = stop.item() == 1
+            dist.barrier()
             if is_main:
                 print(
-                    f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss}",
+                    f"\tOuter Retraining Epoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss_mean}",
                     flush=True,
                 )
-            if is_main:
-                model_es(val_loss, model, chemberta_model, cellLineAE, outer_save_path, local_rank)
-
-            # Broadcast early_stop flag
-            stop_tensor = torch.tensor([1 if model_es.early_stop else 0], device=device)
-            dist.broadcast(stop_tensor, src=0)
-            should_stop = stop_tensor.item() == 1
-
-            dist.barrier()
-            if should_stop:
-                if is_main:
-                    print("Early stopping triggered (synced across ranks).")
+            
+            if should_break:
                 break
+
 
         # Load the best model
         dist.barrier()
-        state_dict = torch.load(outer_save_path, map_location=device)
-        model = MTLSynergy3(best_hp["hidden_neurons"], input_dim=MTLSynergy_InputDim + 2).to(device)
-        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local_rank])
-        model.load_state_dict(state_dict)
+        checkpoint = torch.load(outer_save_path, map_location=device)
+
+        # --- Recreate base models ---
+        model = MTLSynergy3(
+            best_hp["hidden_neurons"],
+            input_dim=MTLSynergy_InputDim + 2
+        ).to(device)
+
+        chemberta_model = AutoModel.from_pretrained(
+            "DeepChem/ChemBERTa-77M-MLM",
+            attn_implementation="eager"
+        ).to(device)
+
+        cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
+
+        # --- Load weights BEFORE DDP wrapping ---
+        model.load_state_dict(checkpoint["model"])
+        chemberta_model.load_state_dict(checkpoint["chemberta"])
+        cellLineAE.load_state_dict(checkpoint["cellline"])
+
+        log_vars = torch.nn.Parameter(
+            checkpoint["log_vars"].to(device)
+        )
+
+        # --- Wrap in DDP ---
+        model = torch.nn.parallel.DistributedDataParallel(
+            model,
+            device_ids=[local_rank],
+            find_unused_parameters=True
+        )
+
+        chemberta_model = torch.nn.parallel.DistributedDataParallel(
+            chemberta_model,
+            device_ids=[local_rank],
+            find_unused_parameters=True
+        )
+
+        cellLineAE = torch.nn.parallel.DistributedDataParallel(
+            cellLineAE,
+            device_ids=[local_rank],
+            find_unused_parameters=True
+        )
         # Evaluate on the test set
         test_loss_list, test_loss = evaluate(
             model,
             drug_embeddings,
             chemberta_model,
-            cellLineAE.module.encoder,
+            cellLineAE,
             final_test_loader,
             mse,
             log_vars,

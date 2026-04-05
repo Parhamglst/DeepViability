@@ -7,37 +7,80 @@ import pandas as pd
 import torch.distributed as dist
 
 
-class EarlyStopping():
-    def __init__(self, patience, min_delta=0):
+class EarlyStopping:
+    def __init__(self, patience, min_delta=0.0):
         self.patience = patience
         self.min_delta = min_delta
         self.counter = 0
         self.best_loss = None
         self.early_stop = False
 
-    def __call__(self, val_loss, model, chemberta_model, cellLineEncoder, save_path, rank):
-        if rank == 0:
-            if self.best_loss is None:
-                self.best_loss = val_loss
-                torch.save(model.state_dict(), save_path)
-                torch.save(chemberta_model.state_dict(), save_path.replace('.pt', '_chemberta.pt'))
-                torch.save(cellLineEncoder.state_dict(), save_path.replace('.pt', '_cellLineAE.pt'))
-                print(f"INFO: Early stopping initialized with best loss {self.best_loss}")
-            elif self.best_loss - val_loss > self.min_delta:
-                self.best_loss = val_loss
-                # reset counter if validation loss improves
-                self.counter = 0
-                # save weights
-                torch.save(model.state_dict(), save_path)
-                torch.save(chemberta_model.state_dict(), save_path.replace('.pt', '_chemberta.pt'))
-                torch.save(cellLineEncoder.state_dict(), save_path.replace('.pt', '_cellLineAE.pt'))
-                print(f"INFO: Early stopping best loss updated to {self.best_loss}")
-            elif self.best_loss - val_loss < self.min_delta:
-                self.counter += 1
-                print(f"INFO: Early stopping counter {self.counter} of {self.patience}")
-                if self.counter >= self.patience:
-                    print('INFO: Early stopping')
-                    self.early_stop = True
+    def __call__(
+        self,
+        val_loss,
+        model,
+        chemberta_model,
+        cellLineEncoder,
+        log_vars,
+        save_path
+    ):
+        # Convert to float (important for DDP safety)
+        if isinstance(val_loss, torch.Tensor):
+            val_loss = val_loss.item()
+
+        if self.best_loss is None:
+            self.best_loss = val_loss
+            self._save_checkpoint(
+                model,
+                chemberta_model,
+                cellLineEncoder,
+                log_vars,
+                save_path
+            )
+            print(f"INFO: Early stopping initialized with best loss {self.best_loss:.6f}")
+            return
+
+        # Proper improvement condition
+        if val_loss < self.best_loss - self.min_delta:
+            self.best_loss = val_loss
+            self.counter = 0
+            self._save_checkpoint(
+                model,
+                chemberta_model,
+                cellLineEncoder,
+                log_vars,
+                save_path
+            )
+            print(f"INFO: Early stopping best loss updated to {self.best_loss:.6f}")
+
+        else:
+            self.counter += 1
+            print(f"INFO: Early stopping counter {self.counter} of {self.patience}")
+
+            if self.counter >= self.patience:
+                print("INFO: Early stopping triggered")
+                self.early_stop = True
+
+    def _save_checkpoint(
+        self,
+        model,
+        chemberta_model,
+        cellLineEncoder,
+        log_vars,
+        save_path
+    ):
+        # Always unwrap DDP safely
+        model_state = model.module.state_dict() if hasattr(model, "module") else model.state_dict()
+        chemberta_state = chemberta_model.module.state_dict() if hasattr(chemberta_model, "module") else chemberta_model.state_dict()
+        cellline_state = cellLineEncoder.module.state_dict() if hasattr(cellLineEncoder, "module") else cellLineEncoder.state_dict()
+
+        torch.save({
+            "model": model_state,
+            "chemberta": chemberta_state,
+            "cellline": cellline_state,
+            "log_vars": log_vars.detach().cpu(),
+            "best_loss": self.best_loss
+        }, save_path)
 
 
 def set_seed(seed=1):

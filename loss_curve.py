@@ -126,7 +126,7 @@ def plot_losses(data):
 
 if __name__ == "__main__":
     # Ensure the file exists
-    log_filename = 'slurm-16858477.out'
+    log_filename = 'slurm-25439964.out'
     
     try:
         losses_data = parse_slurm_log(log_filename)
