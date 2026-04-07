@@ -60,6 +60,9 @@ class CellLineAE(Module):
         y = self.decoder(x)
         return y
 
+    def encode(self, X):
+        return self.encoder(X)
+
 
 class MTLSynergy(Module):
     def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim):
@@ -210,11 +213,3 @@ class MTLSynergy3(Module):
 
         return  mono_out.squeeze(-1), combo_out.squeeze(-1)
 
-class LossWeighter(Module):
-    def __init__(self, num_tasks=2):
-        super().__init__()
-        self.log_vars = torch.nn.Parameter(torch.zeros(num_tasks))
-    def forward(self): return self.log_vars
-    
-def chemprop_chemberta():
-    pass

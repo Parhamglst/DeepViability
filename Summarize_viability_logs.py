@@ -127,7 +127,7 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_li
     plt.figure(figsize=(8,8))
     plt.scatter(true_vals, pred_vals, label='viability', color='blue')
     pcc = np.corrcoef(true_vals, pred_vals)[0, 1]
-    plt.title(f'Viability Prediction (PCC: {pcc:.2f})')
+    plt.title(f'Viability Prediction (PCC: {pcc:.4f})')
     plt.axline((0,0), slope=1, color='red', linestyle='--', label='PCC Line')
     plt.axis('equal')
     plt.xlabel('True Viability')
@@ -327,6 +327,40 @@ def split_mono_combo(df):
     combo = df.drop(mono.index)
     return mono, combo
 
+def pcc_from_ready_data(df):
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    true_vals = df['viability'].values
+    pred_vals = df['predicted_viability'].values
+    
+    mean, std = MEAN_STDS[0]
+    true_vals = (true_vals * std) + mean
+    pred_vals = (pred_vals * std) + mean
+
+    pcc = np.corrcoef(true_vals, pred_vals)[0, 1]
+    
+    plt.figure(figsize=(8, 8))
+    
+    hb = plt.hexbin(true_vals, pred_vals, gridsize=100, cmap='Blues', mincnt=1)
+   
+    cb = plt.colorbar(hb, label='Number of Predictions')
+    
+    plt.title(f'Viability Prediction Density (PCC: {pcc:.4f})')
+    
+    plt.axline((0, 0), slope=1, color='red', linestyle='--', label='Identity Line (y=x)')
+    
+    plt.axis('equal')
+    plt.xlabel('True Viability')
+    plt.ylabel('Predicted Viability')
+    
+    plt.legend(loc='upper left')
+    plt.grid(True, linestyle=':', alpha=0.7)
+    
+
+    plt.savefig('viability_pcc_ready.png', bbox_inches='tight', dpi=300)
+    plt.close()
+
 # PCC main
 if __name__ == "__main__":
     oneil_almanac_df = pd.read_csv(
@@ -334,7 +368,7 @@ if __name__ == "__main__":
         # './data/oneil_almanac_ccle_filtered_normalized.csv',
         # './data/processed_loewe_data_mt.csv',
         # './data/mono_second_split.csv',
-        './data/second_fold_test_data.csv',
+        './data/oneil_almanac_ccle_filtered_predictions.csv',
         delimiter=",",
         dtype={
             "drug_row": str,
@@ -345,11 +379,12 @@ if __name__ == "__main__":
             "viability": float,
         },
     )
-    mono, combo = split_mono_combo(oneil_almanac_df)
-    drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
-    model_path = "./save/chp5"
-    mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=1)
-    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
+    pcc_from_ready_data(oneil_almanac_df)
+    # mono, combo = split_mono_combo(oneil_almanac_df)
+    # drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
+    # model_path = "./save/chp5"
+    # mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=0)
+    # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
     # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=combo, n=1000)
     # pred_df = predict_viabilities_multi_gpu(mtlSynergy, cellLineAE, chemberta_model, tokenizer, oneil_almanac_df, drug_embeddings, batch_size=128)
     # pred_df.to_csv('./data/oneil_almanac_ccle_filtered_predictions.csv', index=False)

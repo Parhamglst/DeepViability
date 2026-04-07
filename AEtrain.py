@@ -100,7 +100,6 @@ def train_model_for_dim(output_dim, device, logger):
     set_seed(1) # Assuming set_seed is defined elsewhere
 
     # --- Data Loading ---
-    # Moved data loading inside the function to keep the scope clean,
     # though it could be passed as an argument if it's slow to load.
     cell_line_features_data = pd.read_csv(CELL_LINES_GENES_FILTERED_NORMALIZED, index_col=0)
     cell_line_num = cell_line_features_data.shape[0]

@@ -48,7 +48,7 @@ hyper_parameters_candidate = [
 
 patience = 3
 epochs = 40
-batch_size = 16
+batch_size = 2
 
 
 def cleanup_ddp():
@@ -100,7 +100,8 @@ def train(
     model.train()
     chemBERTa_model.train()
     cellLineEncoder.train()
-    total_loss_epoch = np.zeros(NUM_TASKS)
+    total_loss_epoch = np.zeros(NUM_TASKS, dtype=np.float32)
+
     for batch in train_loader:
         (d_row, conc_row, d_col, conc_col, c_exp, is_mono), (viability) = batch
 
@@ -109,31 +110,29 @@ def train(
 
         input_ids_row_list, attn_mask_row_list, token_type_ids_row_list = [], [], []
         input_ids_col_list, attn_mask_col_list, token_type_ids_col_list = [], [], []
-        conc_row_fixed = []
-        conc_col_fixed = []
-        mono_mask = []
+        conc_row_fixed, conc_col_fixed, mono_mask = [], [], []
+
         for drug_row, c_r, drug_col, c_c, i_m in zip(d_row, conc_row, d_col, conc_col, is_mono):
-            # Process drug_row
             row_embedding = drug_embeddings[drug_row]
             input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
             attn_mask_row_list.append(row_embedding["attention_mask"].squeeze(0))
             token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
-            # Process drug_col, with fallback to drug_row if NaN
             if i_m.item() == 1:
-                # Monotherapy: same drug, same concentration
                 col_embedding = row_embedding
                 c_c = c_r
                 mono_mask.append(True)
             else:
                 col_embedding = drug_embeddings[drug_col]
                 mono_mask.append(False)
+
             input_ids_col_list.append(col_embedding["input_ids"].squeeze(0))
             attn_mask_col_list.append(col_embedding["attention_mask"].squeeze(0))
             token_type_ids_col_list.append(torch.zeros_like(col_embedding["input_ids"].squeeze(0)))
             conc_row_fixed.append(c_r)
             conc_col_fixed.append(c_c)
 
+        # Convert lists to tensors
         input_ids_row = torch.stack(input_ids_row_list).to(device)
         attn_mask_row = torch.stack(attn_mask_row_list).to(device)
         input_ids_col = torch.stack(input_ids_col_list).to(device)
@@ -144,12 +143,9 @@ def train(
         conc_col = torch.tensor(conc_col_fixed, dtype=torch.float32, device=device).unsqueeze(1)
         mono_mask = torch.tensor(mono_mask, dtype=torch.bool, device=device)
 
-
-
-        
         optimizer.zero_grad()
 
-        # Feed into ChemBERTa
+        # ChemBERTa embeddings
         d_row_embeddings = chemBERTa_model(
             input_ids=input_ids_row, attention_mask=attn_mask_row, token_type_ids=token_type_ids_row
         ).last_hidden_state[:, 0, :]
@@ -158,43 +154,45 @@ def train(
         ).last_hidden_state[:, 0, :]
         c_embeddings = cellLineEncoder.module.encode(c_exp)
 
+        # Model predictions
         pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
-        losses = [
-            mse(pred_mono, viability),
-            mse(pred_combo, viability),
-        ]
+        # Compute losses
+        losses_list, log_vars_list = [], []
 
-        # Weighted multi-task loss
-        losses_tensor = torch.stack(losses)
-        precision = torch.exp(-log_vars)
-        weighted_losses = precision * losses_tensor + 0.5 * log_vars
+        if mono_mask.any():
+            mono_loss = mse(pred_mono[mono_mask], viability[mono_mask])
+            losses_list.append(mono_loss)
+            log_vars_list.append(log_vars[0])
+        if (~mono_mask).any():
+            combo_loss = mse(pred_combo[~mono_mask], viability[~mono_mask])
+            losses_list.append(combo_loss)
+            log_vars_list.append(log_vars[1])
+
+        losses_tensor = torch.stack(losses_list)
+        log_vars_tensor = torch.stack(log_vars_list)
+
+        precision = torch.exp(-log_vars_tensor)
+        weighted_losses = precision * losses_tensor + 0.5 * log_vars_tensor
         supervised_loss = torch.sum(weighted_losses)
 
-        # Boundary-consistency
-        combo_mask = ~mono_mask
-
-        consistency_losses = []
+        # BC loss (only mono)
+        BC_loss = torch.tensor(0.0, device=device)
         if mono_mask.any():
-            consistency_losses.append(mse(pred_combo[mono_mask], pred_mono[mono_mask]))
-        if combo_mask.any():
-            consistency_losses.append(mse(pred_mono[combo_mask], pred_combo[combo_mask]))
-
-        BC_loss = torch.mean(torch.stack(consistency_losses)) if consistency_losses else torch.tensor(0.0, device=device)
+            BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
 
         # Final loss
         total_loss = supervised_loss + 0.1 * BC_loss
-
         total_loss.backward()
         optimizer.step()
 
-        total_loss_epoch += [l.item() for l in losses]
-        #prof.step()
+        # Update per-task loss
+        for i, l in enumerate(losses_list):
+            total_loss_epoch[i] += l.item()
+
     if device == torch.device("cuda:0"):
         weights = torch.exp(-log_vars.detach())
         print(f"Per Task Precisions: {', '.join([f'{w:.5f}' for w in weights.cpu().numpy()])}")
-
-    #prof.stop()
 
     return total_loss_epoch / len(train_loader)
 
@@ -210,48 +208,42 @@ def evaluate(
     device
 ):
     model.eval()
-    total_loss_epoch = np.zeros(NUM_TASKS)
+    total_loss_epoch = np.zeros(NUM_TASKS, dtype=np.float32)
     total_loss = 0.0
 
     with torch.no_grad():
         for batch in val_loader:
             (d_row, conc_row, d_col, conc_col, c_exp, is_mono), (viability) = batch
 
-            true_var = {
-                "Viability": np.var(viability.detach().cpu().numpy()),
-            }
             c_exp = c_exp.to(device).float()
             viability = viability.to(device).float()
 
-            input_ids_row_list, attn_mask_row_list = [], []
-            input_ids_col_list, attn_mask_col_list = [], []
-            token_type_ids_row_list = []
-            token_type_ids_col_list = []
-            conc_row_fixed = []
-            conc_col_fixed = []
-            mono_mask = []
+            # Prepare embeddings
+            input_ids_row_list, attn_mask_row_list, token_type_ids_row_list = [], [], []
+            input_ids_col_list, attn_mask_col_list, token_type_ids_col_list = [], [], []
+            conc_row_fixed, conc_col_fixed, mono_mask = [], [], []
+
             for drug_row, c_r, drug_col, c_c, i_m in zip(d_row, conc_row, d_col, conc_col, is_mono):
-                # Process drug_row
                 row_embedding = drug_embeddings[drug_row]
                 input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
                 attn_mask_row_list.append(row_embedding["attention_mask"].squeeze(0))
                 token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
 
-                # Process drug_col, with fallback to drug_row if NaN
-                if i_m.item() == 1:
-                    # Monotherapy: same drug, same concentration
+                if i_m.item() == 1:  # monotherapy
                     col_embedding = row_embedding
                     c_c = c_r
                     mono_mask.append(True)
                 else:
                     col_embedding = drug_embeddings[drug_col]
                     mono_mask.append(False)
+
                 input_ids_col_list.append(col_embedding["input_ids"].squeeze(0))
                 attn_mask_col_list.append(col_embedding["attention_mask"].squeeze(0))
                 token_type_ids_col_list.append(torch.zeros_like(col_embedding["input_ids"].squeeze(0)))
                 conc_row_fixed.append(c_r)
                 conc_col_fixed.append(c_c)
 
+            # Convert lists to tensors
             input_ids_row = torch.stack(input_ids_row_list).to(device)
             attn_mask_row = torch.stack(attn_mask_row_list).to(device)
             input_ids_col = torch.stack(input_ids_col_list).to(device)
@@ -261,8 +253,6 @@ def evaluate(
             conc_row = torch.tensor(conc_row_fixed, dtype=torch.float32, device=device).unsqueeze(1)
             conc_col = torch.tensor(conc_col_fixed, dtype=torch.float32, device=device).unsqueeze(1)
             mono_mask = torch.tensor(mono_mask, dtype=torch.bool, device=device)
-
-
 
             # Feed into ChemBERTa
             d_row_embeddings = chemBERTa_model(
@@ -274,42 +264,43 @@ def evaluate(
 
             c_embeddings = cellLineEncoder.module.encode(c_exp)
 
+            # Model predictions
             pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
-            losses = [
-                mse(pred_mono, viability),
-                mse(pred_combo, viability),
-            ]
+            # Compute per-task losses
+            losses_list, log_vars_list = [], []
 
-            # Weighted multi-task loss
-            losses_tensor = torch.stack(losses)
-            precision = torch.exp(-log_vars)
-            weighted_losses = precision * losses_tensor + 0.5 * log_vars
-            supervised_loss = torch.sum(weighted_losses)
-
-            # Boundary-consistency
-            combo_mask = ~mono_mask
-
-            consistency_losses = []
             if mono_mask.any():
-                consistency_losses.append(mse(pred_combo[mono_mask], pred_mono[mono_mask]))
-            if combo_mask.any():
-                consistency_losses.append(mse(pred_mono[combo_mask], pred_combo[combo_mask]))
+                mono_loss = mse(pred_mono[mono_mask], viability[mono_mask])
+                losses_list.append(mono_loss)
+                log_vars_list.append(log_vars[0])
+            if (~mono_mask).any():
+                combo_loss = mse(pred_combo[~mono_mask], viability[~mono_mask])
+                losses_list.append(combo_loss)
+                log_vars_list.append(log_vars[1])
 
-            BC_loss = torch.mean(torch.stack(consistency_losses)) if consistency_losses else torch.tensor(0.0, device=device)
+            if len(losses_list) > 0:
+                losses_tensor = torch.stack(losses_list)
+                log_vars_tensor = torch.stack(log_vars_list)
+
+                precision = torch.exp(-log_vars_tensor)
+                weighted_losses = precision * losses_tensor + 0.5 * log_vars_tensor
+                supervised_loss = torch.sum(weighted_losses)
+            else:
+                supervised_loss = torch.tensor(0.0, device=device)
+
+            # BC loss (mono only)
+            BC_loss = torch.tensor(0.0, device=device)
+            if mono_mask.any():
+                BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
 
             # Final loss
-            loss = supervised_loss + 0.1 * BC_loss
-            total_loss_epoch += [l.item() for l in losses]
-            total_loss += loss.item()
-            pred_var = {
-                "Mono": np.var(pred_mono.detach().cpu().numpy()),
-                "Combo": np.var(pred_combo.detach().cpu().numpy()),
-            }
-            # print(
-            #    f"Validation - Mono Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Mono']:.4f}, "
-            #    f"Combo Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Combo']:.4f}, "
-            #)
+            total_loss_batch = supervised_loss + 0.1 * BC_loss
+            total_loss += total_loss_batch.item()
+
+            # Update per-task losses
+            for i, l in enumerate(losses_list):
+                total_loss_epoch[i] += l.item()
 
     return total_loss_epoch / len(val_loader), total_loss / len(val_loader)
 
