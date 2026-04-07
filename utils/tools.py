@@ -24,7 +24,6 @@ class EarlyStopping:
         log_vars,
         save_path
     ):
-        # Convert to float (important for DDP safety)
         if isinstance(val_loss, torch.Tensor):
             val_loss = val_loss.item()
 
@@ -40,7 +39,6 @@ class EarlyStopping:
             print(f"INFO: Early stopping initialized with best loss {self.best_loss:.6f}")
             return
 
-        # Proper improvement condition
         if val_loss < self.best_loss - self.min_delta:
             self.best_loss = val_loss
             self.counter = 0
