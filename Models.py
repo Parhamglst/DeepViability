@@ -213,3 +213,32 @@ class MTLSynergy3(Module):
 
         return  mono_out.squeeze(-1), combo_out.squeeze(-1)
 
+class MTLSynergy4(Module):
+    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim + 2):
+        super(MTLSynergy4, self).__init__()
+        self.drug_cell_line_layer = Sequential(
+            Linear(input_dim, hidden_neurons[0]),
+            BatchNorm1d(hidden_neurons[0]),
+            ReLU(True),
+            Linear(hidden_neurons[0], hidden_neurons[1]),
+            ReLU(True)
+        )
+        self.mono_combo_layer = Sequential(
+            Linear(hidden_neurons[1], hidden_neurons[2] + hidden_neurons[3]),
+            ReLU(True),
+            Dropout(0.5),
+            Linear(hidden_neurons[2] + hidden_neurons[3], 128),
+            ReLU(True)
+        )
+        
+        # Drug combination viability output layer
+        self.mono_combo_out = Linear(128, 1)
+
+        init_weights(self._modules)
+
+    def forward(self, d1_embeddings, d1_conc, d2_embeddings, d2_conc, c_exp):
+        shared_layer = self.drug_cell_line_layer(torch.cat((d1_embeddings, d1_conc, d2_embeddings, d2_conc, c_exp), 1))
+
+        mono_combo_out = self.mono_combo_out(self.mono_combo_layer(shared_layer))
+
+        return  mono_combo_out.squeeze(-1)
