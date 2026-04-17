@@ -55,7 +55,7 @@ def mono_dict_from_df(mono_df):
     mono_dict = {}
 
     # Inside mono_dict_from_df
-    mono_df = mono_df.groupby(['drug_row', 'cell_line_name', 'conc_row'])['viability'].mean().reset_index()
+    mono_df = mono_df.groupby(['drug_row', 'cell_line_name', 'conc_row'])[['viability', 'predicted_viability']].mean().reset_index()
     for _, row in mono_df.iterrows():
         if row['conc_row'] > 0:
             drug = row['drug_row']
@@ -65,7 +65,7 @@ def mono_dict_from_df(mono_df):
             conc = row['conc_col']
 
         key = (drug, row['cell_line_name'])
-        mono_dict.setdefault(key, []).append((conc, row['viability']))
+        mono_dict.setdefault(key, []).append((conc, row['viability'], row['predicted_viability']))
 
     return mono_dict
 
@@ -83,10 +83,10 @@ def fill_dose_response_matrices(combo_chunk, mono_dict):
         mono_a = mono_dict.get((drug_a, cell_line), [])
         mono_b = mono_dict.get((drug_b, cell_line), [])
 
-        mono_a_rows = pd.DataFrame(mono_a, columns=['conc_row', 'viability'])
+        mono_a_rows = pd.DataFrame(mono_a, columns=['conc_row', 'viability', 'predicted_viability'])
         mono_a_rows['conc_col'] = 0.0
 
-        mono_b_rows = pd.DataFrame(mono_b, columns=['conc_col', 'viability'])
+        mono_b_rows = pd.DataFrame(mono_b, columns=['conc_col', 'viability', 'predicted_viability'])
         mono_b_rows['conc_row'] = 0.0
 
         mono_rows = pd.concat([mono_a_rows, mono_b_rows], ignore_index=True)
@@ -299,18 +299,18 @@ def unnormalize_values(df):
     return df
 
 if __name__ == "__main__":
-    # big_df = pd.read_csv(
-    #     "./data/oneil_almanac_ccle_filtered_predictions_unnormalized.csv",
-    #     dtype={
-    #         "drug_row": str,
-    #         "drug_col": str,
-    #         "cell_line_name": str,
-    #         "conc_row": float,
-    #         "conc_col": float,
-    #         "viability": float,
-    #         "predicted_viability": float,
-    #     },
-    # )
+    big_df = pd.read_csv(
+        "./data/oneil_almanac_ccle_filtered_normalized_grouped.csv",
+        dtype={
+            "drug_row": str,
+            "drug_col": str,
+            "cell_line_name": str,
+            "conc_row": float,
+            "conc_col": float,
+            "viability": float,
+            "predicted_viability": float,
+        },
+    )
     # calculate_loewe(big_df)
     # big_df["viability"] = big_df["viability"].clip(0.0, 1.0)
     # big_df["predicted_viability"] = big_df["predicted_viability"].clip(0.0, 1.0)
@@ -318,6 +318,7 @@ if __name__ == "__main__":
     # mse = evaluate_loewe_mse(big_df)
     # print(f"Loewe MSE on full dataset: {mse:.6f}")
     loewe_df = pd.read_csv(
+        # "./data/oneil_almanac_ccle_filtered_predictions_unnormalized.csv",
         "./data/tidy_second_split.csv",
         dtype={
             "drug_row": str,
@@ -331,7 +332,7 @@ if __name__ == "__main__":
             "loewe_pred": float,
         },
     )
-    # multithread_process_loewe_data("./data/oneil_almanac_ccle_filtered_predictions_unnormalized.csv", loewe_df).to_csv("./data/tidy_second_split.csv", index=False)
+    # multithread_process_loewe_data("./data/oneil_almanac_ccle_filtered_predictions_unnormalized.csv", loewe_df).to_csv("./data/tidy_second_split_.csv", index=False)
     # calculate_viability_mse(loewe_df)
     # unnormalize_values(loewe_df)
     # calculate_loewe(loewe_df)

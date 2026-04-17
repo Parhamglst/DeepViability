@@ -1,5 +1,5 @@
 model_version: 4 # 1: Original MTLSynergy, 2: MTLSynergy with ChemBERTa, 3: MTLSynergy with ChemBERTa and additional outputs, 4: MTLSynergy with ChemBERTa and drug concentrations viability preds
-model_path: "save/chp5/fold_1.pth"
+model_path: "save/chp6/fold_1.pth"
 drugAE_path: "save/AutoEncoder/DrugAE_"
 cellAE_path: "save/AutoEncoder/CellLineAE_"
 chemberta_v4_path: "save/chp5/fold_1_chemberta.pth"

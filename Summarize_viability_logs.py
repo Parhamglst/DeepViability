@@ -23,7 +23,7 @@ CCLE_DRUGCOMB_FILTERED = './data/CCLE_DrugComb_filtered.csv'
 ALMANAC_NAMES = './data/ALMANAC_names.csv'
 CELL_LINES_GENES_FILTERED = './data/CCLE_genes_filtered.csv'
 ONEIL_ALMANAC_EMBEDDINGS = './data/oneil_almanac_embeddings.pt'
-
+CONC_ZERO = -4.028792219156242
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {device}")
@@ -69,20 +69,20 @@ def _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_to
     cell_line_features = torch.tensor(c_f, dtype=torch.float32, device=device)
     
     with torch.no_grad():
-        d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
-        d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
-        # d1_embeddings = embeddings[d1]
-        # d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
+        # d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
+        # d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
+        d1_embeddings = embeddings[d1]
+        d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
         
-        input_ids1 = d1_embeddings["input_ids"]
-        input_ids2 = d2_embeddings["input_ids"]
-        attention_mask1 = d1_embeddings["attention_mask"]
-        attention_mask2 = d2_embeddings["attention_mask"]
+        input_ids1 = d1_embeddings["input_ids"].unsqueeze(0)
+        input_ids2 = d2_embeddings["input_ids"].unsqueeze(0)
+        attention_mask1 = d1_embeddings["attention_mask"].unsqueeze(0)
+        attention_mask2 = d2_embeddings["attention_mask"].unsqueeze(0)
         token_type_ids1 = torch.zeros_like(d1_embeddings["input_ids"].squeeze(0))
         token_type_ids2 = torch.zeros_like(d2_embeddings["input_ids"].squeeze(0))
         d1_encoded = chembertaEncoder(input_ids=input_ids1, attention_mask=attention_mask1, token_type_ids=token_type_ids1).last_hidden_state[:,0,:]
         d2_encoded = chembertaEncoder(input_ids=input_ids2, attention_mask=attention_mask2, token_type_ids=token_type_ids2).last_hidden_state[:,0,:]
-        d2_con = d2_con if not pd.isna(d2) else d1_con
+        d2_con = d2_con if not pd.isna(d2) else torch.tensor(CONC_ZERO, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(0)
         # d1_con, d2_con = torch.log10(d1_con + 1e-12), torch.log10(d2_con + 1e-12)
         # d1_con, d2_con = (d1_con - CONC_MEAN_STDS["row"][0]) / CONC_MEAN_STDS["row"][1], (d2_con - CONC_MEAN_STDS["col"][0]) / CONC_MEAN_STDS["col"][1]
 
@@ -367,7 +367,7 @@ if __name__ == "__main__":
         # './data/oneil_almanac_ccle_filtered.csv',
         # './data/oneil_almanac_ccle_filtered_normalized.csv',
         # './data/processed_loewe_data_mt.csv',
-        # './data/mono_second_split.csv',
+        # './data/second_fold_test_data.csv',
         './data/oneil_almanac_ccle_filtered_predictions.csv',
         delimiter=",",
         dtype={
@@ -382,8 +382,8 @@ if __name__ == "__main__":
     pcc_from_ready_data(oneil_almanac_df)
     # mono, combo = split_mono_combo(oneil_almanac_df)
     # drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
-    # model_path = "./save/chp5"
-    # mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=0)
+    model_path = "./save/chp6"
+    mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=1)
     # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
     # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=combo, n=1000)
     # pred_df = predict_viabilities_multi_gpu(mtlSynergy, cellLineAE, chemberta_model, tokenizer, oneil_almanac_df, drug_embeddings, batch_size=128)

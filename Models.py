@@ -45,7 +45,7 @@ class CellLineAE(Module):
         self.encoder = Sequential(
             Linear(input_dim, hidden_dim),
             ReLU(True),
-            Dropout(0.5),
+            Dropout(0.2),
             Linear(hidden_dim, output_dim),
         )
         self.decoder = Sequential(
