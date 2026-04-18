@@ -160,27 +160,27 @@ def train(
 
         pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
-        losses = [
-            mse(pred_mono, viability),
-            mse(pred_combo, viability),
-        ]
+        mono_loss = (
+            mse(pred_mono[mono_mask], viability[mono_mask])
+            if mono_mask.any()
+            else torch.zeros((), device=device)
+        )
 
-        # Weighted multi-task loss
-        losses_tensor = torch.stack(losses)
+        combo_loss = (
+            mse(pred_combo[~mono_mask], viability[~mono_mask])
+            if (~mono_mask).any()
+            else torch.zeros((), device=device)
+        )
+
+        losses_tensor = torch.stack([mono_loss, combo_loss])
         precision = torch.exp(-log_vars)
-        weighted_losses = precision * losses_tensor + 0.5 * log_vars
-        supervised_loss = torch.sum(weighted_losses)
+        supervised_loss = torch.sum(precision * losses_tensor + 0.5 * log_vars)
 
         # Boundary-consistency
-        combo_mask = ~mono_mask
-
-        consistency_losses = []
         if mono_mask.any():
-            consistency_losses.append(mse(pred_combo[mono_mask], pred_mono[mono_mask]))
-        if combo_mask.any():
-            consistency_losses.append(mse(pred_mono[combo_mask], pred_combo[combo_mask]))
-
-        BC_loss = torch.mean(torch.stack(consistency_losses)) if consistency_losses else torch.tensor(0.0, device=device)
+            BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
+        else:
+            BC_loss = torch.zeros((), device=device)
 
         # Final loss
         total_loss = supervised_loss + 0.1 * BC_loss
@@ -188,7 +188,10 @@ def train(
         total_loss.backward()
         optimizer.step()
 
-        total_loss_epoch += [l.item() for l in losses]
+        if mono_mask.any():
+            total_loss_epoch[0] += mono_loss.item()
+        if (~mono_mask).any():
+            total_loss_epoch[1] += combo_loss.item()
         #prof.step()
     if device == torch.device("cuda:0"):
         weights = torch.exp(-log_vars.detach())
@@ -276,31 +279,34 @@ def evaluate(
 
             pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
-            losses = [
-                mse(pred_mono, viability),
-                mse(pred_combo, viability),
-            ]
+            mono_loss = (
+                mse(pred_mono[mono_mask], viability[mono_mask])
+                if mono_mask.any()
+                else torch.zeros((), device=device)
+            )
 
-            # Weighted multi-task loss
-            losses_tensor = torch.stack(losses)
+            combo_loss = (
+                mse(pred_combo[~mono_mask], viability[~mono_mask])
+                if (~mono_mask).any()
+                else torch.zeros((), device=device)
+            )
+
+            losses_tensor = torch.stack([mono_loss, combo_loss])
             precision = torch.exp(-log_vars)
-            weighted_losses = precision * losses_tensor + 0.5 * log_vars
-            supervised_loss = torch.sum(weighted_losses)
+            supervised_loss = torch.sum(precision * losses_tensor + 0.5 * log_vars)
 
             # Boundary-consistency
-            combo_mask = ~mono_mask
-
-            consistency_losses = []
             if mono_mask.any():
-                consistency_losses.append(mse(pred_combo[mono_mask], pred_mono[mono_mask]))
-            if combo_mask.any():
-                BC_loss = torch.tensor(0.0, device=device)
-
-            BC_loss = torch.mean(torch.stack(consistency_losses)) if consistency_losses else torch.tensor(0.0, device=device)
+                BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
+            else:
+                BC_loss = torch.zeros((), device=device)
 
             # Final loss
             loss = supervised_loss + 0.1 * BC_loss
-            total_loss_epoch += [l.item() for l in losses]
+            if mono_mask.any():
+                total_loss_epoch[0] += mono_loss.item()
+            if (~mono_mask).any():
+                total_loss_epoch[1] += combo_loss.item()
             total_loss += loss.item()
             pred_var = {
                 "Mono": np.var(pred_mono.detach().cpu().numpy()),
