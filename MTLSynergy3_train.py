@@ -406,7 +406,6 @@ def main():
                 train_subset = train_val_df.iloc[train_idx].copy()
                 val_subset = train_val_df.iloc[val_idx].copy()
                 mono_train = train_subset[train_subset['is_mono'] == 1]
-                train_subset = pd.concat([train_subset, mono_train, mono_train, mono_train], ignore_index=True)
 
                 train_dataset = mainDataset(train_subset, cell_line_df)
                 val_dataset = mainDataset(val_subset, cell_line_df)
@@ -549,11 +548,17 @@ def main():
         best_hp = hyper_parameters_candidate[best_hp_i]
         if is_main:
             print("--------- Best parameters: " + str(best_hp) + " ---------")
-        train_subset, val_subset = train_test_split(
-            train_val_df, test_size=0.2, random_state=42
-        )
+        sgkf_retrain = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+        retrain_train_idx, retrain_val_idx = next(sgkf_retrain.split(
+            train_val_df, 
+            y=train_val_df['is_mono'], 
+            groups=train_val_df['group']
+        ))
+        
+        train_subset = train_val_df.iloc[retrain_train_idx].copy()
+        val_subset = train_val_df.iloc[retrain_val_idx].copy()
+        
         mono_train = train_subset[train_subset['is_mono'] == 1]
-        train_subset = pd.concat([train_subset, mono_train, mono_train, mono_train], ignore_index=True)
 
         final_train_dataset = mainDataset(train_subset, cell_line_df)
         final_val_dataset = mainDataset(val_subset, cell_line_df)
