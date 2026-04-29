@@ -218,7 +218,7 @@ def predict_viabilities_multi_gpu(
             tti_col.append(torch.zeros_like(emb_col["input_ids"].squeeze(0)))
 
             c_r = row['conc_row']
-            c_c = row['conc_col'] if not is_mono else row['conc_row']
+            c_c = row['conc_col'] if not is_mono else CONC_ZERO
 
             conc_row.append(c_r)
             conc_col.append(c_c)
@@ -360,8 +360,11 @@ def pcc_from_ready_data(df):
 
     plt.savefig('viability_pcc_ready.png', bbox_inches='tight', dpi=300)
     plt.close()
+    
+def print_mse(preds, true_vals):
+    mse = np.mean((preds - true_vals) ** 2)
+    print(f'MSE: {mse:.4f}')
 
-# PCC main
 if __name__ == "__main__":
     oneil_almanac_df = pd.read_csv(
         # './data/oneil_almanac_ccle_filtered.csv',
@@ -379,11 +382,12 @@ if __name__ == "__main__":
             "viability": float,
         },
     )
-    pcc_from_ready_data(oneil_almanac_df)
+    # pcc_from_ready_data(oneil_almanac_df)
     # mono, combo = split_mono_combo(oneil_almanac_df)
     # drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
-    model_path = "./save/chp6"
-    mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=1)
+    # model_path = "./save/chp7"
+    # mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=1)
+    # print_mse(oneil_almanac_df['predicted_viability'].values, oneil_almanac_df['viability'].values)
     # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
     # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=combo, n=1000)
     # pred_df = predict_viabilities_multi_gpu(mtlSynergy, cellLineAE, chemberta_model, tokenizer, oneil_almanac_df, drug_embeddings, batch_size=128)

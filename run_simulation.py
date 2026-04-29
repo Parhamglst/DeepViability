@@ -15,6 +15,7 @@ import pandas as pd
 WEIGHTS = [[4096, 2048, 1024, 1024], [2048, 1024, 512, 512]]
 IC50_ROW_MEAN =  18.328315699034636
 IC50_ROW_STD = 137.18380291202186
+CONC_ZERO = -4.028792219156242
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -232,7 +233,7 @@ def run_simulation_viability(drug1, conc1, cell_line, chemberta_path, cell_line_
             
             cell_line_encoded = cellLineAE.encoder(cell_line_features)
             d1_con = torch.tensor([[drug1_conc]], dtype=torch.float32, device=device)
-            d2_con = torch.tensor([[drug2_conc]], dtype=torch.float32, device=device) if drug2_smiles else d1_con
+            d2_con = torch.tensor([[drug2_conc]], dtype=torch.float32, device=device) if drug2_smiles else torch.tensor([[CONC_ZERO]], dtype=torch.float32, device=device)
             mono, combo = model(d1_encoded.to(device), d1_con.to(device), d2_encoded.to(device), d2_con.to(device), cell_line_encoded.unsqueeze(0).to(device))
 
         return mono, combo

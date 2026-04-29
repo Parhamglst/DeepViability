@@ -318,7 +318,7 @@ if __name__ == "__main__":
     # mse = evaluate_loewe_mse(big_df)
     # print(f"Loewe MSE on full dataset: {mse:.6f}")
     loewe_df = pd.read_csv(
-        # "./data/oneil_almanac_ccle_filtered_predictions_unnormalized.csv",
+        # "./data/oneil_almanac_ccle_filtered_predictions.csv",
         "./data/tidy_second_split.csv",
         dtype={
             "drug_row": str,
