@@ -21,9 +21,28 @@ class EarlyStopping:
         model,
         chemberta_model,
         cellLineEncoder,
-        log_vars,
-        save_path
+        *args
     ):
+        """Update early-stopping state and save the best checkpoint.
+
+        Preferred call:
+            early_stopping(val_loss, model, chemberta, cell_encoder, save_path)
+
+        A legacy six-argument form that also passes ``log_vars`` is accepted
+        for compatibility. ``log_vars`` is now part of MTLSynergy3's
+        state_dict, so it does not need to be saved separately for the new
+        implementation.
+        """
+        if len(args) == 1:
+            legacy_log_vars = None
+            save_path = args[0]
+        elif len(args) == 2:
+            legacy_log_vars, save_path = args
+        else:
+            raise TypeError(
+                "EarlyStopping expects save_path, or legacy log_vars + save_path"
+            )
+
         if isinstance(val_loss, torch.Tensor):
             val_loss = val_loss.item()
 
@@ -33,8 +52,8 @@ class EarlyStopping:
                 model,
                 chemberta_model,
                 cellLineEncoder,
-                log_vars,
-                save_path
+                save_path,
+                legacy_log_vars,
             )
             print(f"INFO: Early stopping initialized with best loss {self.best_loss:.6f}")
             return
@@ -46,11 +65,10 @@ class EarlyStopping:
                 model,
                 chemberta_model,
                 cellLineEncoder,
-                log_vars,
-                save_path
+                save_path,
+                legacy_log_vars,
             )
             print(f"INFO: Early stopping best loss updated to {self.best_loss:.6f}")
-
         else:
             self.counter += 1
             print(f"INFO: Early stopping counter {self.counter} of {self.patience}")
@@ -64,22 +82,24 @@ class EarlyStopping:
         model,
         chemberta_model,
         cellLineEncoder,
-        log_vars,
-        save_path
+        save_path,
+        legacy_log_vars=None,
     ):
-        # Always unwrap DDP safely
         model_state = model.module.state_dict() if hasattr(model, "module") else model.state_dict()
         chemberta_state = chemberta_model.module.state_dict() if hasattr(chemberta_model, "module") else chemberta_model.state_dict()
         cellline_state = cellLineEncoder.module.state_dict() if hasattr(cellLineEncoder, "module") else cellLineEncoder.state_dict()
 
-        torch.save({
+        checkpoint = {
             "model": model_state,
             "chemberta": chemberta_state,
             "cellline": cellline_state,
-            "log_vars": log_vars.detach().cpu(),
-            "best_loss": self.best_loss
-        }, save_path)
+            "best_loss": self.best_loss,
+        }
 
+        if legacy_log_vars is not None:
+            checkpoint["log_vars"] = legacy_log_vars.detach().cpu()
+
+        torch.save(checkpoint, save_path)
 
 def set_seed(seed=1):
     random.seed(seed)

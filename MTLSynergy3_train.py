@@ -94,7 +94,6 @@ def train(
     train_loader,
     optimizer,
     mse,
-    log_vars,
     device
 ):
     model.train()
@@ -158,23 +157,31 @@ def train(
         ).last_hidden_state[:, 0, :]
         c_embeddings = cellLineEncoder.module.encode(c_exp)
 
-        pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
+        pred_mono, pred_combo, log_vars = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
+        
+        weighted_losses = []
 
-        mono_loss = (
-            mse(pred_mono[mono_mask], viability[mono_mask])
-            if mono_mask.any()
-            else torch.zeros((), device=device)
-        )
+        if mono_mask.any():
+            mono_loss = mse(
+                pred_mono[mono_mask],
+                viability[mono_mask]
+            )
+            weighted_losses.append(
+                torch.exp(-log_vars[0]) * mono_loss
+                + 0.5 * log_vars[0]
+            )
 
-        combo_loss = (
-            mse(pred_combo[~mono_mask], viability[~mono_mask])
-            if (~mono_mask).any()
-            else torch.zeros((), device=device)
-        )
+        if (~mono_mask).any():
+            combo_loss = mse(
+                pred_combo[~mono_mask],
+                viability[~mono_mask]
+            )
+            weighted_losses.append(
+                torch.exp(-log_vars[1]) * combo_loss
+                + 0.5 * log_vars[1]
+            )
 
-        losses_tensor = torch.stack([mono_loss, combo_loss])
-        precision = torch.exp(-log_vars)
-        supervised_loss = torch.sum(precision * losses_tensor + 0.5 * log_vars)
+        supervised_loss = torch.stack(weighted_losses).sum()
 
         # Boundary-consistency
         if mono_mask.any():
@@ -209,7 +216,6 @@ def evaluate(
     cellLineEncoder,
     val_loader,
     mse,
-    log_vars,
     device
 ):
     model.eval()
@@ -277,23 +283,31 @@ def evaluate(
 
             c_embeddings = cellLineEncoder.module.encode(c_exp)
 
-            pred_mono, pred_combo = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
+            pred_mono, pred_combo, log_vars = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
-            mono_loss = (
-                mse(pred_mono[mono_mask], viability[mono_mask])
-                if mono_mask.any()
-                else torch.zeros((), device=device)
-            )
+            weighted_losses = []
 
-            combo_loss = (
-                mse(pred_combo[~mono_mask], viability[~mono_mask])
-                if (~mono_mask).any()
-                else torch.zeros((), device=device)
-            )
+            if mono_mask.any():
+                mono_loss = mse(
+                    pred_mono[mono_mask],
+                    viability[mono_mask]
+                )
+                weighted_losses.append(
+                    torch.exp(-log_vars[0]) * mono_loss
+                    + 0.5 * log_vars[0]
+                )
 
-            losses_tensor = torch.stack([mono_loss, combo_loss])
-            precision = torch.exp(-log_vars)
-            supervised_loss = torch.sum(precision * losses_tensor + 0.5 * log_vars)
+            if (~mono_mask).any():
+                combo_loss = mse(
+                    pred_combo[~mono_mask],
+                    viability[~mono_mask]
+                )
+                weighted_losses.append(
+                    torch.exp(-log_vars[1]) * combo_loss
+                    + 0.5 * log_vars[1]
+                )
+
+            supervised_loss = torch.stack(weighted_losses).sum()
 
             # Boundary-consistency
             if mono_mask.any():
@@ -438,7 +452,7 @@ def main():
                 cellLineAE = torch.nn.parallel.DistributedDataParallel(cellLineAE, device_ids=[local_rank], find_unused_parameters=True)
 
                 model_es = EarlyStopping(patience=patience)
-                log_vars = torch.nn.Parameter(torch.zeros(NUM_TASKS, device=device))
+                
                 optimizer = AdamW(
                     [
                         {
@@ -465,7 +479,7 @@ def main():
                             "lr": hyper_parameters["learning_rate"] * 0.1,
                         },
                         {
-                            "params": log_vars,
+                            "params": model.module.log_vars,
                             "lr": hyper_parameters["learning_rate"],
                         },
                         {
@@ -489,7 +503,6 @@ def main():
                         train_loader,
                         optimizer,
                         mse,
-                        log_vars,
                         device
                     )
                     val_loss_list, val_loss = evaluate(
@@ -499,7 +512,6 @@ def main():
                         cellLineAE,
                         val_loader,
                         mse,
-                        log_vars,
                         device
                     )
                     val_loss_mean = ddp_reduce_mean(val_loss)
@@ -510,7 +522,6 @@ def main():
                             model,
                             chemberta_model,
                             cellLineAE,
-                            log_vars,
                             inner_save_path
                         )
                         if model_es.early_stop:
@@ -594,7 +605,6 @@ def main():
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local_rank], find_unused_parameters=True)
         chemberta_model = torch.nn.parallel.DistributedDataParallel(chemberta_model, device_ids=[local_rank], find_unused_parameters=True)
         cellLineAE = torch.nn.parallel.DistributedDataParallel(cellLineAE, device_ids=[local_rank], find_unused_parameters=True)
-        log_vars = torch.nn.Parameter(torch.zeros(NUM_TASKS, device=device))
 
         optimizer = AdamW(
             [
@@ -622,7 +632,7 @@ def main():
                     "lr": best_hp["learning_rate"] * 0.1,
                 },
                 {
-                    "params": log_vars,
+                    "params": model.module.log_vars,
                     "lr": best_hp["learning_rate"],
                 },
                 {
@@ -643,7 +653,6 @@ def main():
                 final_train_loader,
                 optimizer,
                 mse,
-                log_vars,
                 device
             )
 
@@ -654,7 +663,6 @@ def main():
                 cellLineAE,
                 final_val_loader,
                 mse,
-                log_vars,
                 device
             )
 
@@ -670,7 +678,6 @@ def main():
                     model,
                     chemberta_model,
                     cellLineAE,
-                    log_vars,
                     outer_save_path
                 )
                 if model_es.early_stop:
@@ -711,10 +718,6 @@ def main():
         chemberta_model.load_state_dict(checkpoint["chemberta"])
         cellLineAE.load_state_dict(checkpoint["cellline"])
 
-        log_vars = torch.nn.Parameter(
-            checkpoint["log_vars"].to(device)
-        )
-
         # --- Now wrap in DDP ---
         model = torch.nn.parallel.DistributedDataParallel(
             model,
@@ -741,7 +744,6 @@ def main():
             cellLineAE,
             final_test_loader,
             mse,
-            log_vars,
             device
         )
         test_loss_mean = ddp_reduce_mean(test_loss)

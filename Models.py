@@ -198,20 +198,22 @@ class MTLSynergy3(Module):
         
         # Single agent viability output layer
         self.mono_out = Linear(128, 1)
+        
+        self.log_vars = torch.nn.Parameter(torch.zeros(2))
 
         init_weights(self._modules)
 
     def forward(self, d1_embeddings, d1_conc, d2_embeddings, d2_conc, c_exp):
-        shared_layer = self.drug_cell_line_layer(torch.cat((d1_embeddings, d1_conc, d2_embeddings, d2_conc, c_exp), 1))
-
-        d1_sen = self.mono_layer(shared_layer)
-        syn = self.combo_layer(shared_layer)
-
-        combo_out = self.combo_out(syn)
-
-        mono_out = self.mono_out(d1_sen)
-
-        return  mono_out.squeeze(-1), combo_out.squeeze(-1)
+            shared_layer = self.drug_cell_line_layer(torch.cat((d1_embeddings, d1_conc, d2_embeddings, d2_conc, c_exp), 1))
+    
+            d1_sen = self.mono_layer(shared_layer)
+            syn = self.combo_layer(shared_layer)
+    
+            combo_out = self.combo_out(syn)
+    
+            mono_out = self.mono_out(d1_sen)
+    
+            return mono_out.squeeze(-1), combo_out.squeeze(-1), self.log_vars.clone()
 
 class MTLSynergy4(Module):
     def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim + 2):
