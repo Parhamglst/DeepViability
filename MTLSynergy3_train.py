@@ -219,16 +219,22 @@ def evaluate(
     device
 ):
     model.eval()
-    total_loss_epoch = np.zeros(NUM_TASKS)
-    total_loss = 0.0
+
+    # Exact pointwise statistics for early stopping / reporting.  These are
+    # accumulated as SSE + counts instead of averages of minibatch means.
+    mono_sse = torch.zeros((), dtype=torch.float64, device=device)
+    mono_count = torch.zeros((), dtype=torch.float64, device=device)
+    combo_sse = torch.zeros((), dtype=torch.float64, device=device)
+    combo_count = torch.zeros((), dtype=torch.float64, device=device)
+
+    # Keep the uncertainty-weighted objective for diagnostics only.
+    weighted_loss_sum = torch.zeros((), dtype=torch.float64, device=device)
+    batch_count = torch.zeros((), dtype=torch.float64, device=device)
 
     with torch.no_grad():
         for batch in val_loader:
-            (d_row, conc_row, d_col, conc_col, c_exp, is_mono), (viability) = batch
+            (d_row, conc_row, d_col, conc_col, c_exp, is_mono), viability = batch
 
-            true_var = {
-                "Viability": np.var(viability.detach().cpu().numpy()),
-            }
             c_exp = c_exp.to(device).float()
             viability = viability.to(device).float()
 
@@ -239,25 +245,30 @@ def evaluate(
             conc_row_fixed = []
             conc_col_fixed = []
             mono_mask = []
-            for drug_row, c_r, drug_col, c_c, i_m in zip(d_row, conc_row, d_col, conc_col, is_mono):
-                # Process drug_row
+
+            for drug_row, c_r, drug_col, c_c, i_m in zip(
+                d_row, conc_row, d_col, conc_col, is_mono
+            ):
                 row_embedding = drug_embeddings[drug_row]
                 input_ids_row_list.append(row_embedding["input_ids"].squeeze(0))
                 attn_mask_row_list.append(row_embedding["attention_mask"].squeeze(0))
-                token_type_ids_row_list.append(torch.zeros_like(row_embedding["input_ids"].squeeze(0)))
+                token_type_ids_row_list.append(
+                    torch.zeros_like(row_embedding["input_ids"].squeeze(0))
+                )
 
-                # Process drug_col, with fallback to drug_row if NaN
                 if i_m.item() == 1:
-                    # Monotherapy: same drug, same concentration
                     col_embedding = row_embedding
                     c_c = CONC_ZERO
                     mono_mask.append(True)
                 else:
                     col_embedding = drug_embeddings[drug_col]
                     mono_mask.append(False)
+
                 input_ids_col_list.append(col_embedding["input_ids"].squeeze(0))
                 attn_mask_col_list.append(col_embedding["attention_mask"].squeeze(0))
-                token_type_ids_col_list.append(torch.zeros_like(col_embedding["input_ids"].squeeze(0)))
+                token_type_ids_col_list.append(
+                    torch.zeros_like(col_embedding["input_ids"].squeeze(0))
+                )
                 conc_row_fixed.append(c_r)
                 conc_col_fixed.append(c_c)
 
@@ -267,71 +278,101 @@ def evaluate(
             attn_mask_col = torch.stack(attn_mask_col_list).to(device)
             token_type_ids_row = torch.stack(token_type_ids_row_list).to(device)
             token_type_ids_col = torch.stack(token_type_ids_col_list).to(device)
-            conc_row = torch.tensor(conc_row_fixed, dtype=torch.float32, device=device).unsqueeze(1)
-            conc_col = torch.tensor(conc_col_fixed, dtype=torch.float32, device=device).unsqueeze(1)
+            conc_row = torch.tensor(
+                conc_row_fixed, dtype=torch.float32, device=device
+            ).unsqueeze(1)
+            conc_col = torch.tensor(
+                conc_col_fixed, dtype=torch.float32, device=device
+            ).unsqueeze(1)
             mono_mask = torch.tensor(mono_mask, dtype=torch.bool, device=device)
 
-
-
-            # Feed into ChemBERTa
             d_row_embeddings = chemBERTa_model(
-                input_ids=input_ids_row, attention_mask=attn_mask_row, token_type_ids=token_type_ids_row
+                input_ids=input_ids_row,
+                attention_mask=attn_mask_row,
+                token_type_ids=token_type_ids_row,
             ).last_hidden_state[:, 0, :]
             d_col_embeddings = chemBERTa_model(
-                input_ids=input_ids_col, attention_mask=attn_mask_col, token_type_ids=token_type_ids_col
+                input_ids=input_ids_col,
+                attention_mask=attn_mask_col,
+                token_type_ids=token_type_ids_col,
             ).last_hidden_state[:, 0, :]
 
             c_embeddings = cellLineEncoder.module.encode(c_exp)
-
-            pred_mono, pred_combo, log_vars = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
+            pred_mono, pred_combo, log_vars = model(
+                d_row_embeddings,
+                conc_row,
+                d_col_embeddings,
+                conc_col,
+                c_embeddings,
+            )
 
             weighted_losses = []
 
             if mono_mask.any():
-                mono_loss = mse(
-                    pred_mono[mono_mask],
-                    viability[mono_mask]
-                )
+                mono_errors = pred_mono[mono_mask] - viability[mono_mask]
+                mono_loss = torch.mean(mono_errors ** 2)
+                mono_sse += torch.sum(mono_errors.double() ** 2)
+                mono_count += mono_mask.sum().double()
                 weighted_losses.append(
-                    torch.exp(-log_vars[0]) * mono_loss
-                    + 0.5 * log_vars[0]
+                    torch.exp(-log_vars[0]) * mono_loss + 0.5 * log_vars[0]
                 )
 
-            if (~mono_mask).any():
-                combo_loss = mse(
-                    pred_combo[~mono_mask],
-                    viability[~mono_mask]
-                )
+            combo_mask = ~mono_mask
+            if combo_mask.any():
+                combo_errors = pred_combo[combo_mask] - viability[combo_mask]
+                combo_loss = torch.mean(combo_errors ** 2)
+                combo_sse += torch.sum(combo_errors.double() ** 2)
+                combo_count += combo_mask.sum().double()
                 weighted_losses.append(
-                    torch.exp(-log_vars[1]) * combo_loss
-                    + 0.5 * log_vars[1]
+                    torch.exp(-log_vars[1]) * combo_loss + 0.5 * log_vars[1]
                 )
 
             supervised_loss = torch.stack(weighted_losses).sum()
 
-            # Boundary-consistency
             if mono_mask.any():
                 BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
             else:
                 BC_loss = torch.zeros((), device=device)
 
-            # Final loss
-            loss = supervised_loss + 0.1 * BC_loss
-            if mono_mask.any():
-                total_loss_epoch[0] += mono_loss.item()
-            if (~mono_mask).any():
-                total_loss_epoch[1] += combo_loss.item()
-            total_loss += loss.item()
-            pred_var = {
-                "Mono": np.var(pred_mono.detach().cpu().numpy()),
-                "Combo": np.var(pred_combo.detach().cpu().numpy()),
-            }
-            # print(
-            #    f"Validation - Mono Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Mono']:.4f}, "
-            #    f"Combo Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Combo']:.4f}, "
-            #)
+            weighted_loss_sum += (supervised_loss + 0.1 * BC_loss).double()
+            batch_count += 1.0
 
-    return total_loss_epoch / len(val_loader), total_loss / len(val_loader)
+    # Combine validation statistics from every DDP rank.  Early stopping is
+    # therefore based on one global, sample-weighted pointwise MSE and is
+    # independent of the learned uncertainty weights.
+    stats = torch.stack(
+        [
+            mono_sse,
+            mono_count,
+            combo_sse,
+            combo_count,
+            weighted_loss_sum,
+            batch_count,
+        ]
+    )
+    if dist.is_available() and dist.is_initialized():
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+
+    global_mono_sse, global_mono_count = stats[0], stats[1]
+    global_combo_sse, global_combo_count = stats[2], stats[3]
+
+    mono_mse = (
+        global_mono_sse / global_mono_count
+        if global_mono_count.item() > 0
+        else torch.tensor(float("nan"), dtype=torch.float64, device=device)
+    )
+    combo_mse = (
+        global_combo_sse / global_combo_count
+        if global_combo_count.item() > 0
+        else torch.tensor(float("nan"), dtype=torch.float64, device=device)
+    )
+
+    total_count = global_mono_count + global_combo_count
+    prediction_mse = (global_mono_sse + global_combo_sse) / total_count
+    weighted_loss_mean = stats[4] / stats[5]
+
+    task_mse = np.array([mono_mse.item(), combo_mse.item()])
+    return task_mse, weighted_loss_mean.item(), prediction_mse.item()
 
 
 
@@ -505,7 +546,7 @@ def main():
                         mse,
                         device
                     )
-                    val_loss_list, val_loss = evaluate(
+                    val_loss_list, weighted_val_loss, val_prediction_mse = evaluate(
                         model,
                         drug_embeddings,
                         chemberta_model,
@@ -514,11 +555,12 @@ def main():
                         mse,
                         device
                     )
-                    val_loss_mean = ddp_reduce_mean(val_loss)
+                    # Early stopping is based on fixed pointwise validation MSE,
+                    # not the learned uncertainty-weighted objective.
                     stop = torch.tensor(0, device=device)
                     if dist.get_rank() == 0:
                         model_es(
-                            val_loss_mean,
+                            val_prediction_mse,
                             model,
                             chemberta_model,
                             cellLineAE,
@@ -539,7 +581,10 @@ def main():
                         break
                     if is_main:
                         print(
-                            f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss}",
+                            f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n"
+                            f"\t\tVal MSE by task: {val_loss_list}, "
+                            f"Weighted Val Loss = {weighted_val_loss:.6f}, "
+                            f"Early-Stop MSE = {val_prediction_mse:.6f}",
                             flush=True,
                         )
 
@@ -656,7 +701,7 @@ def main():
                 device
             )
 
-            val_loss_list, val_loss = evaluate(
+            val_loss_list, weighted_val_loss, val_prediction_mse = evaluate(
                 model,
                 drug_embeddings,
                 chemberta_model,
@@ -666,15 +711,15 @@ def main():
                 device
             )
 
-            # --- SYNCHRONIZE VALIDATION LOSS ---
-            val_loss_mean = ddp_reduce_mean(val_loss)
+            # evaluate() already all-reduces pointwise validation statistics
+            # across ranks.
 
             # --- EARLY STOP ONLY ON GLOBAL RANK 0 ---
             stop = torch.tensor(0, device=device)
 
             if dist.get_rank() == 0:
                 model_es(
-                    val_loss_mean,
+                    val_prediction_mse,
                     model,
                     chemberta_model,
                     cellLineAE,
@@ -689,7 +734,10 @@ def main():
             dist.barrier()
             if is_main:
                 print(
-                    f"\tOuter Retraining Epoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss_mean}",
+                    f"\tOuter Retraining Epoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n"
+                    f"\t\tVal MSE by task: {val_loss_list}, "
+                    f"Weighted Val Loss = {weighted_val_loss:.6f}, "
+                    f"Early-Stop MSE = {val_prediction_mse:.6f}",
                     flush=True,
                 )
             if should_break:
@@ -737,7 +785,7 @@ def main():
             find_unused_parameters=True
         )
         # Evaluate on the test set
-        test_loss_list, test_loss = evaluate(
+        test_loss_list, weighted_test_loss, test_prediction_mse = evaluate(
             model,
             drug_embeddings,
             chemberta_model,
@@ -746,20 +794,20 @@ def main():
             mse,
             device
         )
-        test_loss_mean = ddp_reduce_mean(test_loss)
-
         if is_main:
             print(
-                f"\tEpoch {epoch+1}:\n\t\tTest Loss: {test_loss_list}, Weighted Test Loss = {test_loss_mean}",
+                f"\tEpoch {epoch+1}:\n\t\tTest MSE by task: {test_loss_list}, "
+                f"Weighted Test Loss = {weighted_test_loss:.6f}, "
+                f"Pointwise Test MSE = {test_prediction_mse:.6f}",
                 flush=True,
             )
-            outer_results.append(test_loss_mean)
+            outer_results.append(test_prediction_mse)
         torch.cuda.empty_cache()
 
     # Compute final test performance
     if is_main:
         final_score = np.mean(outer_results)
-        print(f"Final Nested CV Test Loss: {final_score}")
+        print(f"Final Nested CV Pointwise Test MSE: {final_score}")
     cleanup_ddp()
 
 
