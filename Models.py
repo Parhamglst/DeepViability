@@ -1,6 +1,6 @@
 import torch
 from torch.nn import Module, Sequential, Linear, ReLU, BatchNorm1d, Dropout, Softmax
-from static.constant import DrugAE_InputDim, DrugAE_OutputDim, CELLAE_InputDim, CellAE_OutputDim, MTLSynergy_InputDim
+from static.constant import DrugAE_InputDim, DrugAE_OutputDim, CELLAE_InputDim, CellAE_OutputDim, DeepViability_InputDim
 from utils.tools import init_weights
 from transformers import AutoTokenizer, AutoModel
 
@@ -65,7 +65,7 @@ class CellLineAE(Module):
 
 
 class MTLSynergy(Module):
-    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim):
+    def __init__(self, hidden_neurons, input_dim=DeepViability_InputDim):
         super(MTLSynergy, self).__init__() 
         self.drug_cell_line_layer = Sequential(
             Linear(input_dim, hidden_neurons[0]),
@@ -107,7 +107,7 @@ class MTLSynergy(Module):
 
 
 class MTLSynergy2(Module):
-    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim):
+    def __init__(self, hidden_neurons, input_dim=DeepViability_InputDim):
         super(MTLSynergy2, self).__init__() 
         self.drug_cell_line_layer = Sequential(
             Linear(input_dim, hidden_neurons[0]),
@@ -168,9 +168,9 @@ class MTLSynergy2(Module):
         return syn_out_1.squeeze(-1), d1_sen_out_1.squeeze(-1), syn_out_2, d1_sen_out_2, bliss_out.squeeze(-1), zip_out.squeeze(-1), hsa_out.squeeze(-1), ic50_out.squeeze(-1)
     
 
-class MTLSynergy3(Module):
-    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim + 2):
-        super(MTLSynergy3, self).__init__()
+class DeepViability(Module):
+    def __init__(self, hidden_neurons, input_dim=DeepViability_InputDim + 2):
+        super(DeepViability, self).__init__()
         self.drug_cell_line_layer = Sequential(
             Linear(input_dim, hidden_neurons[0]),
             BatchNorm1d(hidden_neurons[0]),
@@ -215,9 +215,9 @@ class MTLSynergy3(Module):
     
             return mono_out.squeeze(-1), combo_out.squeeze(-1), self.log_vars.clone()
 
-class MTLSynergy4(Module):
-    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim + 2):
-        super(MTLSynergy4, self).__init__()
+class DeepViabilitySingleHead(Module):
+    def __init__(self, hidden_neurons, input_dim=DeepViability_InputDim + 2):
+        super(DeepViabilitySingleHead, self).__init__()
         self.drug_cell_line_layer = Sequential(
             Linear(input_dim, hidden_neurons[0]),
             BatchNorm1d(hidden_neurons[0]),

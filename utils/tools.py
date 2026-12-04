@@ -29,7 +29,7 @@ class EarlyStopping:
             early_stopping(val_loss, model, chemberta, cell_encoder, save_path)
 
         A legacy six-argument form that also passes ``log_vars`` is accepted
-        for compatibility. ``log_vars`` is now part of MTLSynergy3's
+        for compatibility. ``log_vars`` is now part of DeepViability's
         state_dict, so it does not need to be saved separately for the new
         implementation.
         """

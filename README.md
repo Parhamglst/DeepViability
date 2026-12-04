@@ -1,4 +1,4 @@
-# MTLSynergy
+# DeepViability
 
 ## Initialization
 
@@ -10,7 +10,7 @@ Make sure the model weights are stored in the save folder similar to this.
 
 ```Markdown
 save/
-├── MTLSynergy/
+├── DeepViability/
 │   ├── chp2/
 │       ├── weights1.pth
 │       ├── weights2.pth
@@ -20,10 +20,6 @@ save/
 ├── AutoEncoder/
 │   ├── CellLineAE_weights.pth
 │   ├── DrugAE_weights.pth
-│   ├── ...
-├── chp4/
-│   ├── fold_2.pth
-│   ├── fold_2_cellLineAE.pth
 │   ├── ...
 ```
 
@@ -39,27 +35,21 @@ python3 run_simulation.py
 
 - **`--drug1`, `-d1`**  
   First drug. If there are spaces in the drug name, replace them with underscores.
-
-- **`--conc1`, `-c1`**  
-  Concentration of the first drug in molar (v4 of the model only).
   
 - **`--smiles1`, `-s1`**  
-  SMILES string of the first drug if drug1 was not found by name. Not needed if the output was generated with drug1.
+  SMILES string of the first drug.
 
 - **`--drug2`, `-d2`** *(Optional)*  
   Second drug. If there are spaces in the drug name, replace them with underscores.
 
-- **`--conc2`, `-c2`**  
-  Concentration of the second drug in molar (v4 of the model only).
-
 - **`--smiles2`, `-s2`** *(Optional)*  
-  SMILES string of the second drug if drug2 was not found by name. Not needed if the output was generated with drug2.
+  SMILES string of the second drug.
 
 - **`--cell_line`, `-c`**  
   Cell line that the drug combination is being tested on.
 
 - **`--model_version`, `-v`**
-  `'1'` is the paper's original model, `'2'` is with ChemBERTa and expanded dataset, `'3'` is with ChemBERTa, expanded dataset, and more outputs (Bliss, HSA, ZIP, and IC50), and `'4'` is with concentrations as input and viability as the output.
+  `'1'` is the paper's original model, `'2'` is with ChemBERTa and expanded dataset, and `'3'` is with ChemBERTa, expanded dataset, and more outputs (Bliss, HSA, ZIP, and IC50).
 
 ## Credits
 

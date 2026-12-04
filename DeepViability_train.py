@@ -23,11 +23,11 @@ import argparse
 from static.constant import (
     CellAE_SaveBase,
     CellAE_OutputDim,
-    MTLSynergy_InputDim,
-    MTLSynergy_SaveBase,
-    MTLSynergy2_Result,
+    DeepViability_InputDim,
+    DeepViability_SaveBase,
+    DeepViability_Result,
 )
-from Models import MTLSynergy3, CellLineAE
+from Models import DeepViability, CellLineAE
 from Dataset import mainDataset
 import argparse
 from transformers import AutoModel
@@ -394,13 +394,13 @@ def main():
         return (t / world_size).item()
 
     parser = argparse.ArgumentParser(
-    description="Train MTLSynergy3 model with nested cross-validation."
+    description="Train DeepViability model with nested cross-validation."
     )
     parser.add_argument(
         "--weight_dir", type=str, required=True, help="Directory to save model weights."
     )
     args = parser.parse_args()
-    MTLSynergy_SaveBase = args.weight_dir + "/"
+    DeepViability_SaveBase = args.weight_dir + "/"
 
     if is_main:
         print(f"Running on rank {rank} with world size {world_size}")
@@ -442,7 +442,7 @@ def main():
 
         hp_i = 0
         result_per_hp = []
-        outer_save_path = f"{MTLSynergy_SaveBase}fold_{outer_fold}.pth"
+        outer_save_path = f"{DeepViability_SaveBase}fold_{outer_fold}.pth"
         for hyper_parameters in hyper_parameters_candidate:
             hidden_neurons = hyper_parameters["hidden_neurons"]
             if is_main:
@@ -453,7 +453,7 @@ def main():
             inner_results = []
             for inner_fold, (train_idx, val_idx) in enumerate(sgkf_inner.split(train_val_df, y=train_val_df['is_mono'], groups=train_val_df['group'])):
                 inner_save_path = (
-                    f"{MTLSynergy_SaveBase}inner_fold_{outer_fold}_{inner_fold}.pth"
+                    f"{DeepViability_SaveBase}inner_fold_{outer_fold}_{inner_fold}.pth"
                 )
                 if is_main:
                     print(f"Inner Fold {inner_fold+1}")
@@ -482,7 +482,7 @@ def main():
                     param.requires_grad = True
                 for param in chemberta_model.parameters():
                     param.requires_grad = True
-                model = MTLSynergy3(hidden_neurons, input_dim=MTLSynergy_InputDim + 2).to(device)
+                model = DeepViability(hidden_neurons, input_dim=DeepViability_InputDim + 2).to(device)
                 # model = torch.compile(model)
                 # chemberta_model = torch.compile(chemberta_model)
                 # cellLineAE = torch.compile(cellLineAE)
@@ -641,7 +641,7 @@ def main():
             param.requires_grad = True
         for param in chemberta_model.parameters():
             param.requires_grad = True
-        model = MTLSynergy3(best_hp["hidden_neurons"], input_dim=MTLSynergy_InputDim + 2).to(device)
+        model = DeepViability(best_hp["hidden_neurons"], input_dim=DeepViability_InputDim + 2).to(device)
         model_es = EarlyStopping(patience=patience)
         
         # model = torch.compile(model)
@@ -749,9 +749,9 @@ def main():
         checkpoint = torch.load(outer_save_path, map_location=device)
 
         # --- Recreate base models ---
-        model = MTLSynergy3(
+        model = DeepViability(
             best_hp["hidden_neurons"],
-            input_dim=MTLSynergy_InputDim + 2
+            input_dim=DeepViability_InputDim + 2
         ).to(device)
 
         chemberta_model = AutoModel.from_pretrained(

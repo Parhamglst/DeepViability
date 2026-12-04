@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 
+# Single-head ablation of DeepViability_train.py: DeepViabilitySingleHead predicts mono and
+# combo viability from one head, trained with plain MSE (no uncertainty
+# weighting; the BC loss is identically zero with one head). Everything else
+# (data, splits, encoders, early stopping, evaluation) is unchanged.
+
 import torch
 import os
 import numpy as np
@@ -23,11 +28,11 @@ import argparse
 from static.constant import (
     CellAE_SaveBase,
     CellAE_OutputDim,
-    MTLSynergy_InputDim,
-    MTLSynergy_SaveBase,
-    MTLSynergy2_Result,
+    DeepViability_InputDim,
+    DeepViability_SaveBase,
+    DeepViability_Result,
 )
-from Models import MTLSynergy3, CellLineAE
+from Models import DeepViabilitySingleHead, CellLineAE
 from Dataset import mainDataset
 import argparse
 from transformers import AutoModel
@@ -157,52 +162,21 @@ def train(
         ).last_hidden_state[:, 0, :]
         c_embeddings = cellLineEncoder.module.encode(c_exp)
 
-        pred_mono, pred_combo, log_vars = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
-        
-        weighted_losses = []
+        pred = model(d_row_embeddings, conc_row, d_col_embeddings, conc_col, c_embeddings)
 
-        if mono_mask.any():
-            mono_loss = mse(
-                pred_mono[mono_mask],
-                viability[mono_mask]
-            )
-            weighted_losses.append(
-                torch.exp(-log_vars[0]) * mono_loss
-                + 0.5 * log_vars[0]
-            )
-
-        if (~mono_mask).any():
-            combo_loss = mse(
-                pred_combo[~mono_mask],
-                viability[~mono_mask]
-            )
-            weighted_losses.append(
-                torch.exp(-log_vars[1]) * combo_loss
-                + 0.5 * log_vars[1]
-            )
-
-        supervised_loss = torch.stack(weighted_losses).sum()
-
-        # Boundary-consistency
-        if mono_mask.any():
-            BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
-        else:
-            BC_loss = torch.zeros((), device=device)
-
-        # Final loss
-        total_loss = supervised_loss + 0.1 * BC_loss
+        # Single head: plain pointwise MSE over mono and combo samples alike
+        total_loss = mse(pred, viability)
 
         total_loss.backward()
         optimizer.step()
 
-        if mono_mask.any():
-            total_loss_epoch[0] += mono_loss.item()
-        if (~mono_mask).any():
-            total_loss_epoch[1] += combo_loss.item()
+        # Per-task MSE of the single head, for logging only
+        with torch.no_grad():
+            if mono_mask.any():
+                total_loss_epoch[0] += mse(pred[mono_mask], viability[mono_mask]).item()
+            if (~mono_mask).any():
+                total_loss_epoch[1] += mse(pred[~mono_mask], viability[~mono_mask]).item()
         #prof.step()
-    if device == torch.device("cuda:0"):
-        weights = torch.exp(-log_vars.detach())
-        print(f"Per Task Precisions: {', '.join([f'{w:.5f}' for w in weights.cpu().numpy()])}")
 
     #prof.stop()
 
@@ -226,10 +200,6 @@ def evaluate(
     mono_count = torch.zeros((), dtype=torch.float64, device=device)
     combo_sse = torch.zeros((), dtype=torch.float64, device=device)
     combo_count = torch.zeros((), dtype=torch.float64, device=device)
-
-    # Keep the uncertainty-weighted objective for diagnostics only.
-    weighted_loss_sum = torch.zeros((), dtype=torch.float64, device=device)
-    batch_count = torch.zeros((), dtype=torch.float64, device=device)
 
     with torch.no_grad():
         for batch in val_loader:
@@ -298,7 +268,7 @@ def evaluate(
             ).last_hidden_state[:, 0, :]
 
             c_embeddings = cellLineEncoder.module.encode(c_exp)
-            pred_mono, pred_combo, log_vars = model(
+            pred = model(
                 d_row_embeddings,
                 conc_row,
                 d_col_embeddings,
@@ -306,48 +276,25 @@ def evaluate(
                 c_embeddings,
             )
 
-            weighted_losses = []
-
             if mono_mask.any():
-                mono_errors = pred_mono[mono_mask] - viability[mono_mask]
-                mono_loss = torch.mean(mono_errors ** 2)
+                mono_errors = pred[mono_mask] - viability[mono_mask]
                 mono_sse += torch.sum(mono_errors.double() ** 2)
                 mono_count += mono_mask.sum().double()
-                weighted_losses.append(
-                    torch.exp(-log_vars[0]) * mono_loss + 0.5 * log_vars[0]
-                )
 
             combo_mask = ~mono_mask
             if combo_mask.any():
-                combo_errors = pred_combo[combo_mask] - viability[combo_mask]
-                combo_loss = torch.mean(combo_errors ** 2)
+                combo_errors = pred[combo_mask] - viability[combo_mask]
                 combo_sse += torch.sum(combo_errors.double() ** 2)
                 combo_count += combo_mask.sum().double()
-                weighted_losses.append(
-                    torch.exp(-log_vars[1]) * combo_loss + 0.5 * log_vars[1]
-                )
-
-            supervised_loss = torch.stack(weighted_losses).sum()
-
-            if mono_mask.any():
-                BC_loss = mse(pred_combo[mono_mask], pred_mono[mono_mask])
-            else:
-                BC_loss = torch.zeros((), device=device)
-
-            weighted_loss_sum += (supervised_loss + 0.1 * BC_loss).double()
-            batch_count += 1.0
 
     # Combine validation statistics from every DDP rank.  Early stopping is
-    # therefore based on one global, sample-weighted pointwise MSE and is
-    # independent of the learned uncertainty weights.
+    # therefore based on one global, sample-weighted pointwise MSE.
     stats = torch.stack(
         [
             mono_sse,
             mono_count,
             combo_sse,
             combo_count,
-            weighted_loss_sum,
-            batch_count,
         ]
     )
     if dist.is_available() and dist.is_initialized():
@@ -369,10 +316,9 @@ def evaluate(
 
     total_count = global_mono_count + global_combo_count
     prediction_mse = (global_mono_sse + global_combo_sse) / total_count
-    weighted_loss_mean = stats[4] / stats[5]
 
     task_mse = np.array([mono_mse.item(), combo_mse.item()])
-    return task_mse, weighted_loss_mean.item(), prediction_mse.item()
+    return task_mse, prediction_mse.item()
 
 
 
@@ -394,13 +340,13 @@ def main():
         return (t / world_size).item()
 
     parser = argparse.ArgumentParser(
-    description="Train MTLSynergy3 model with nested cross-validation."
+    description="Train single-head DeepViabilitySingleHead ablation with nested cross-validation."
     )
     parser.add_argument(
         "--weight_dir", type=str, required=True, help="Directory to save model weights."
     )
     args = parser.parse_args()
-    MTLSynergy_SaveBase = args.weight_dir + "/"
+    DeepViability_SaveBase = args.weight_dir + "/"
 
     if is_main:
         print(f"Running on rank {rank} with world size {world_size}")
@@ -442,7 +388,7 @@ def main():
 
         hp_i = 0
         result_per_hp = []
-        outer_save_path = f"{MTLSynergy_SaveBase}fold_{outer_fold}.pth"
+        outer_save_path = f"{DeepViability_SaveBase}fold_{outer_fold}.pth"
         for hyper_parameters in hyper_parameters_candidate:
             hidden_neurons = hyper_parameters["hidden_neurons"]
             if is_main:
@@ -453,7 +399,7 @@ def main():
             inner_results = []
             for inner_fold, (train_idx, val_idx) in enumerate(sgkf_inner.split(train_val_df, y=train_val_df['is_mono'], groups=train_val_df['group'])):
                 inner_save_path = (
-                    f"{MTLSynergy_SaveBase}inner_fold_{outer_fold}_{inner_fold}.pth"
+                    f"{DeepViability_SaveBase}inner_fold_{outer_fold}_{inner_fold}.pth"
                 )
                 if is_main:
                     print(f"Inner Fold {inner_fold+1}")
@@ -482,7 +428,7 @@ def main():
                     param.requires_grad = True
                 for param in chemberta_model.parameters():
                     param.requires_grad = True
-                model = MTLSynergy3(hidden_neurons, input_dim=MTLSynergy_InputDim + 2).to(device)
+                model = DeepViabilitySingleHead(hidden_neurons, input_dim=DeepViability_InputDim + 2).to(device)
                 # model = torch.compile(model)
                 # chemberta_model = torch.compile(chemberta_model)
                 # cellLineAE = torch.compile(cellLineAE)
@@ -501,8 +447,7 @@ def main():
                                 p
                                 for n, p in model.named_parameters()
                                 if "drug_cell_line_layer" in n
-                                or "combo_layer" in n
-                                or "mono_layer" in n
+                                or "mono_combo_layer" in n
                             ],
                             "lr": hyper_parameters["learning_rate"],
                         },
@@ -510,18 +455,13 @@ def main():
                             "params": [
                                 p
                                 for n, p in model.named_parameters()
-                                if "combo_out" in n
-                                or "mono_out" in n
+                                if "mono_combo_out" in n
                             ],
                             "lr": hyper_parameters["learning_rate"] * 0.3,
                         },
                         {
                             "params": cellLineAE.parameters(),
                             "lr": hyper_parameters["learning_rate"] * 0.1,
-                        },
-                        {
-                            "params": model.module.log_vars,
-                            "lr": hyper_parameters["learning_rate"],
                         },
                         {
                             "params": chemberta_model.parameters(),
@@ -546,7 +486,7 @@ def main():
                         mse,
                         device
                     )
-                    val_loss_list, weighted_val_loss, val_prediction_mse = evaluate(
+                    val_loss_list, val_prediction_mse = evaluate(
                         model,
                         drug_embeddings,
                         chemberta_model,
@@ -555,8 +495,7 @@ def main():
                         mse,
                         device
                     )
-                    # Early stopping is based on fixed pointwise validation MSE,
-                    # not the learned uncertainty-weighted objective.
+                    # Early stopping is based on fixed pointwise validation MSE.
                     stop = torch.tensor(0, device=device)
                     if dist.get_rank() == 0:
                         model_es(
@@ -583,7 +522,6 @@ def main():
                         print(
                             f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n"
                             f"\t\tVal MSE by task: {val_loss_list}, "
-                            f"Weighted Val Loss = {weighted_val_loss:.6f}, "
                             f"Early-Stop MSE = {val_prediction_mse:.6f}",
                             flush=True,
                         )
@@ -641,7 +579,7 @@ def main():
             param.requires_grad = True
         for param in chemberta_model.parameters():
             param.requires_grad = True
-        model = MTLSynergy3(best_hp["hidden_neurons"], input_dim=MTLSynergy_InputDim + 2).to(device)
+        model = DeepViabilitySingleHead(best_hp["hidden_neurons"], input_dim=DeepViability_InputDim + 2).to(device)
         model_es = EarlyStopping(patience=patience)
         
         # model = torch.compile(model)
@@ -658,8 +596,7 @@ def main():
                         p
                         for n, p in model.named_parameters()
                         if "drug_cell_line_layer" in n
-                        or "combo_layer" in n
-                        or "mono_layer" in n
+                        or "mono_combo_layer" in n
                     ],
                     "lr": best_hp["learning_rate"],
                 },
@@ -667,18 +604,13 @@ def main():
                     "params": [
                         p
                         for n, p in model.named_parameters()
-                        if "combo_out" in n
-                        or "mono_out" in n
+                        if "mono_combo_out" in n
                     ],
                     "lr": best_hp["learning_rate"] * 0.3,
                 },
                 {
                     "params": cellLineAE.parameters(),
                     "lr": best_hp["learning_rate"] * 0.1,
-                },
-                {
-                    "params": model.module.log_vars,
-                    "lr": best_hp["learning_rate"],
                 },
                 {
                     "params": chemberta_model.parameters(),
@@ -701,7 +633,7 @@ def main():
                 device
             )
 
-            val_loss_list, weighted_val_loss, val_prediction_mse = evaluate(
+            val_loss_list, val_prediction_mse = evaluate(
                 model,
                 drug_embeddings,
                 chemberta_model,
@@ -736,7 +668,6 @@ def main():
                 print(
                     f"\tOuter Retraining Epoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n"
                     f"\t\tVal MSE by task: {val_loss_list}, "
-                    f"Weighted Val Loss = {weighted_val_loss:.6f}, "
                     f"Early-Stop MSE = {val_prediction_mse:.6f}",
                     flush=True,
                 )
@@ -749,9 +680,9 @@ def main():
         checkpoint = torch.load(outer_save_path, map_location=device)
 
         # --- Recreate base models ---
-        model = MTLSynergy3(
+        model = DeepViabilitySingleHead(
             best_hp["hidden_neurons"],
-            input_dim=MTLSynergy_InputDim + 2
+            input_dim=DeepViability_InputDim + 2
         ).to(device)
 
         chemberta_model = AutoModel.from_pretrained(
@@ -785,7 +716,7 @@ def main():
             find_unused_parameters=True
         )
         # Evaluate on the test set
-        test_loss_list, weighted_test_loss, test_prediction_mse = evaluate(
+        test_loss_list, test_prediction_mse = evaluate(
             model,
             drug_embeddings,
             chemberta_model,
@@ -797,7 +728,6 @@ def main():
         if is_main:
             print(
                 f"\tEpoch {epoch+1}:\n\t\tTest MSE by task: {test_loss_list}, "
-                f"Weighted Test Loss = {weighted_test_loss:.6f}, "
                 f"Pointwise Test MSE = {test_prediction_mse:.6f}",
                 flush=True,
             )

@@ -23,9 +23,9 @@ import argparse
 from static.constant import (
     CellAE_SaveBase,
     CellAE_OutputDim,
-    MTLSynergy_InputDim,
-    MTLSynergy_SaveBase,
-    MTLSynergy2_Result,
+    DeepViability_InputDim,
+    DeepViability_SaveBase,
+    DeepViability_Result,
 )
 from Models import MTLSynergy2, CellLineAE
 from Dataset import mainDataset
@@ -465,7 +465,7 @@ def main():
                     param.requires_grad = True
                 for param in chemberta_model.parameters():
                     param.requires_grad = True
-                model = MTLSynergy2(hidden_neurons, input_dim=MTLSynergy_InputDim).to(device)
+                model = MTLSynergy2(hidden_neurons, input_dim=DeepViability_InputDim).to(device)
                 # model = torch.compile(model)
                 # chemberta_model = torch.compile(chemberta_model)
                 # cellLineAE = torch.compile(cellLineAE)
@@ -610,7 +610,7 @@ def main():
             param.requires_grad = True
         for param in chemberta_model.parameters():
             param.requires_grad = True
-        model = MTLSynergy2(best_hp["hidden_neurons"], input_dim=MTLSynergy_InputDim).to(device)
+        model = MTLSynergy2(best_hp["hidden_neurons"], input_dim=DeepViability_InputDim).to(device)
         model_es = EarlyStopping(patience=patience)
         
         # model = torch.compile(model)
@@ -712,7 +712,7 @@ def main():
         # Load the best model
         dist.barrier()
         state_dict = torch.load(outer_save_path, map_location=device)
-        model = MTLSynergy2(best_hp["hidden_neurons"], input_dim=MTLSynergy_InputDim).to(device)
+        model = MTLSynergy2(best_hp["hidden_neurons"], input_dim=DeepViability_InputDim).to(device)
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local_rank])
         model.load_state_dict(state_dict)
         # Evaluate on the test set

@@ -6,10 +6,10 @@ from transformers import AutoModel
 from Preprocess_Data import CCLE_DRUGCOMB_FILTERED, get_smiles_almanac, DRUGCOMB_COMBINATION_ONLY
 from Preprocess_Data_Old import prepareCellLine
 import pandas as pd
-from Models import MTLSynergy3, CellLineAE
+from Models import DeepViability, CellLineAE
 import torch
 from transformers import RobertaTokenizer
-from static.constant import Ver3_CellAE_OutputDim, Ver3_MTLSynergy_InputDim, CellAE_OutputDim, MTLSynergy_InputDim
+from static.constant import Ver3_CellAE_OutputDim, Ver3_DeepViability_InputDim, CellAE_OutputDim, DeepViability_InputDim
 import matplotlib.pyplot as plt
 from collections import OrderedDict
 from Preprocess_Data import ALMANAC_NAMES, ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED
@@ -263,7 +263,7 @@ if __name__ == "__main__":
     chemberta_model = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
     tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
     cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
-    mtlSynergy = MTLSynergy3(WEIGHTS[0], input_dim=MTLSynergy_InputDim+2).to(device)
+    deepViability = DeepViability(WEIGHTS[0], input_dim=DeepViability_InputDim+2).to(device)
     embeddings = torch.load('./data/oneil_almanac_embeddings.pt', map_location=device)
     cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
 
@@ -275,14 +275,14 @@ if __name__ == "__main__":
     mtl_state_dict = remove_module_prefix(mtl_state_dict)
 
 
-    mtlSynergy.load_state_dict(mtl_state_dict)
-    mtlSynergy.eval()
+    deepViability.load_state_dict(mtl_state_dict)
+    deepViability.eval()
     cellLineAE.load_state_dict(cellLineAE_state_dict)
     cellLineAE.eval()
     chemberta_model.load_state_dict(chemberta_state_dict)
     chemberta_model.eval()
 
-    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, n=100)
+    pcc(deepViability, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, n=100)
 
 # log_dir = './logs/slurm-65944783.out'
 

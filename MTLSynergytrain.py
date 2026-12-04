@@ -23,11 +23,11 @@ import argparse
 from static.constant import (
     CellAE_SaveBase,
     CellAE_OutputDim,
-    MTLSynergy_InputDim,
-    MTLSynergy_SaveBase,
+    DeepViability_InputDim,
+    DeepViability_SaveBase,
     MTLSynergy2_Result,
 )
-from Models import MTLSynergy4, CellLineAE
+from Models import DeepViabilitySingleHead, CellLineAE
 from Dataset import mainDataset
 import argparse
 from transformers import AutoModel
@@ -47,7 +47,7 @@ hyper_parameters_candidate = [
 
 patience = 3
 epochs = 40
-batch_size = 2
+batch_size = 16
 
 
 def cleanup_ddp():
@@ -176,6 +176,7 @@ def evaluate(
     cellLineEncoder.eval()
     
     total_loss = 0.0
+    val_loss_list = []
 
     with torch.no_grad():
         for batch in val_loader:
@@ -235,6 +236,9 @@ def evaluate(
             loss = mse(pred_viability, viability)
             total_loss += loss.item()
             
+            # Append the current batch's loss to our list
+            val_loss_list.append(loss.item()) 
+            
             pred_var = {
                 "Viability": np.var(pred_viability.detach().cpu().numpy()),
             }
@@ -242,7 +246,8 @@ def evaluate(
             #    f"Validation - True Var: {true_var['Viability']:.4f}, Predicted Var: {pred_var['Viability']:.4f}"
             # )
 
-    return total_loss / len(val_loader)
+    # Return the tuple of (list of batch losses, average epoch loss) expected by main()
+    return val_loss_list, total_loss / len(val_loader)
 
 
 
@@ -301,6 +306,7 @@ def main():
 
     # Load CellLineAE
     cell_path = CellAE_SaveBase + str(CellAE_OutputDim) + ".pth"
+    log_vars = torch.nn.Parameter(torch.zeros(1, device=device))
 
 
     for outer_fold, (train_val_idx, test_idx) in enumerate(sgkf_outer.split(drugcomb_df, y=drugcomb_df['is_mono'], groups=drugcomb_df['group'])):
@@ -331,7 +337,6 @@ def main():
                 train_subset = train_val_df.iloc[train_idx].copy()
                 val_subset = train_val_df.iloc[val_idx].copy()
                 mono_train = train_subset[train_subset['is_mono'] == 1]
-                train_subset = pd.concat([train_subset, mono_train, mono_train, mono_train], ignore_index=True)
 
                 train_dataset = mainDataset(train_subset, cell_line_df)
                 val_dataset = mainDataset(val_subset, cell_line_df)
@@ -353,7 +358,7 @@ def main():
                     param.requires_grad = True
                 for param in chemberta_model.parameters():
                     param.requires_grad = True
-                model = MTLSynergy4(hidden_neurons, input_dim=MTLSynergy_InputDim + 2).to(device)
+                model = DeepViabilitySingleHead(hidden_neurons, input_dim=DeepViability_InputDim + 2).to(device)
                 # model = torch.compile(model)
                 # chemberta_model = torch.compile(chemberta_model)
                 # cellLineAE = torch.compile(cellLineAE)
@@ -446,7 +451,7 @@ def main():
                         break
                     if is_main:
                         print(
-                            f"\tEpoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss}",
+                            f"\tEpoch {epoch+1}:\n\t\tWeighted Val Loss = {val_loss}",
                             flush=True,
                         )
 
@@ -470,7 +475,6 @@ def main():
             train_val_df, test_size=0.2, random_state=42
         )
         mono_train = train_subset[train_subset['is_mono'] == 1]
-        train_subset = pd.concat([train_subset, mono_train, mono_train, mono_train], ignore_index=True)
 
         final_train_dataset = mainDataset(train_subset, cell_line_df)
         final_val_dataset = mainDataset(val_subset, cell_line_df)
@@ -497,7 +501,7 @@ def main():
             param.requires_grad = True
         for param in chemberta_model.parameters():
             param.requires_grad = True
-        model = MTLSynergy4(best_hp["hidden_neurons"], input_dim=MTLSynergy_InputDim + 2).to(device)
+        model = DeepViabilitySingleHead(best_hp["hidden_neurons"], input_dim=DeepViability_InputDim + 2).to(device)
         model_es = EarlyStopping(patience=patience)
         
         # model = torch.compile(model)
@@ -586,7 +590,7 @@ def main():
             dist.barrier()
             if is_main:
                 print(
-                    f"\tOuter Retraining Epoch {epoch+1}:\n\t\tTrain Loss: {train_loss}\n\t\tVal Loss: {val_loss_list}, Weighted Val Loss = {val_loss_mean}",
+                    f"\tOuter Retraining Epoch {epoch+1}:\n\t\tVal Loss = {val_loss_mean}",
                     flush=True,
                 )
             if should_break:
@@ -598,9 +602,9 @@ def main():
         checkpoint = torch.load(outer_save_path, map_location=device)
 
         # --- Recreate base models ---
-        model = MTLSynergy4(
+        model = DeepViabilitySingleHead(
             best_hp["hidden_neurons"],
-            input_dim=MTLSynergy_InputDim + 2
+            input_dim=DeepViability_InputDim + 2
         ).to(device)
 
         chemberta_model = AutoModel.from_pretrained(
@@ -648,7 +652,7 @@ def main():
 
         if is_main:
             print(
-                f"\tEpoch {epoch+1}:\n\t\tTest Loss: {test_loss_list}, Weighted Test Loss = {test_loss_mean}",
+                f"\tEpoch {epoch+1}:\n\t\tTest Loss = {test_loss_mean}",
                 flush=True,
             )
             outer_results.append(test_loss_mean)

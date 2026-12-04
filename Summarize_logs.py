@@ -8,7 +8,7 @@ import pandas as pd
 from Models import MTLSynergy2, CellLineAE
 import torch
 from transformers import RobertaTokenizer
-from static.constant import Ver3_CellAE_OutputDim, Ver3_MTLSynergy_InputDim
+from static.constant import Ver3_CellAE_OutputDim, Ver3_DeepViability_InputDim
 import matplotlib.pyplot as plt
 from collections import OrderedDict
 
@@ -241,30 +241,29 @@ def remove_module_prefix(state_dict):
 # #     generate_plots(data)
 
 # PCC main
-if __name__ == "__main__":
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    chemberta_model = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
-    tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
-    cellLineAE = CellLineAE(output_dim=Ver3_CellAE_OutputDim).to(device)
-    mtlSynergy = MTLSynergy2(WEIGHTS[1], input_dim=Ver3_MTLSynergy_InputDim).to(device)
+chemberta_model = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
+tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
+cellLineAE = CellLineAE(output_dim=Ver3_CellAE_OutputDim).to(device)
+mtlSynergy = MTLSynergy2(WEIGHTS[1], input_dim=Ver3_DeepViability_InputDim).to(device)
 
 
-    mtl_state_dict = torch.load("./save/parhamg.1866847.0/fold_0.pth", map_location=device)
-    mtl_state_dict = remove_module_prefix(mtl_state_dict)
-    cellLineAE_state_dict = torch.load('./save/parhamg.1866847.0/fold_0_cellLineAE.pth', map_location=device)
-    cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
-    chemberta_state_dict = torch.load('./save/parhamg.1866847.0/fold_0_chemberta.pth', map_location=device)
-    chemberta_state_dict = remove_module_prefix(chemberta_state_dict)
+mtl_state_dict = torch.load("./save/parhamg.1866847.0/fold_0.pth", map_location=device)
+mtl_state_dict = remove_module_prefix(mtl_state_dict)
+cellLineAE_state_dict = torch.load('./save/parhamg.1866847.0/fold_0_cellLineAE.pth', map_location=device)
+cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
+chemberta_state_dict = torch.load('./save/parhamg.1866847.0/fold_0_chemberta.pth', map_location=device)
+chemberta_state_dict = remove_module_prefix(chemberta_state_dict)
 
-    mtlSynergy.load_state_dict(mtl_state_dict)
-    mtlSynergy.eval()
-    cellLineAE.load_state_dict(cellLineAE_state_dict)
-    cellLineAE.eval()
-    chemberta_model.load_state_dict(chemberta_state_dict)
-    chemberta_model.eval()
+mtlSynergy.load_state_dict(mtl_state_dict)
+mtlSynergy.eval()
+cellLineAE.load_state_dict(cellLineAE_state_dict)
+cellLineAE.eval()
+chemberta_model.load_state_dict(chemberta_state_dict)
+chemberta_model.eval()
 
-    pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, n=1000)
+pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, n=1000)
 
 # log_dir = './logs/slurm-65944783.out'
 

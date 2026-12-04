@@ -4,10 +4,10 @@ from xml.parsers.expat import model
 import numpy as np
 from transformers import AutoModel
 import pandas as pd
-from Models import MTLSynergy3, CellLineAE
+from Models import DeepViability, CellLineAE
 import torch
 from transformers import RobertaTokenizer
-from static.constant import Ver3_CellAE_OutputDim, Ver3_MTLSynergy_InputDim, CellAE_OutputDim, MTLSynergy_InputDim
+from static.constant import Ver3_CellAE_OutputDim, Ver3_DeepViability_InputDim, CellAE_OutputDim, DeepViability_InputDim
 from collections import OrderedDict
 from sklearn.model_selection import KFold, train_test_split, StratifiedGroupKFold
 from scipy.stats import pearsonr
@@ -69,20 +69,20 @@ def _sim(d1, d1_con, d2, d2_con, c, model, cellLineAE, chembertaEncoder, drug_to
     cell_line_features = torch.tensor(c_f, dtype=torch.float32, device=device)
     
     with torch.no_grad():
-        # d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
-        # d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
-        d1_embeddings = embeddings[d1]
-        d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
+        d1_embeddings = drug_tokenizer(s1[1], return_tensors="pt", padding="max_length", truncation=True).to(device)
+        d2_embeddings = drug_tokenizer(s2[1], return_tensors="pt", padding='max_length', truncation=True).to(device) if not pd.isna(d2) else d1_embeddings
+        # d1_embeddings = embeddings[d1]
+        # d2_embeddings = embeddings[d2] if not pd.isna(d2) else d1_embeddings
         
-        input_ids1 = d1_embeddings["input_ids"].unsqueeze(0)
-        input_ids2 = d2_embeddings["input_ids"].unsqueeze(0)
-        attention_mask1 = d1_embeddings["attention_mask"].unsqueeze(0)
-        attention_mask2 = d2_embeddings["attention_mask"].unsqueeze(0)
+        input_ids1 = d1_embeddings["input_ids"]
+        input_ids2 = d2_embeddings["input_ids"]
+        attention_mask1 = d1_embeddings["attention_mask"]
+        attention_mask2 = d2_embeddings["attention_mask"]
         token_type_ids1 = torch.zeros_like(d1_embeddings["input_ids"].squeeze(0))
         token_type_ids2 = torch.zeros_like(d2_embeddings["input_ids"].squeeze(0))
         d1_encoded = chembertaEncoder(input_ids=input_ids1, attention_mask=attention_mask1, token_type_ids=token_type_ids1).last_hidden_state[:,0,:]
         d2_encoded = chembertaEncoder(input_ids=input_ids2, attention_mask=attention_mask2, token_type_ids=token_type_ids2).last_hidden_state[:,0,:]
-        d2_con = d2_con if not pd.isna(d2) else torch.tensor(CONC_ZERO, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(0)
+        d2_con = d2_con if not pd.isna(d2) else CONC_ZERO
         # d1_con, d2_con = torch.log10(d1_con + 1e-12), torch.log10(d2_con + 1e-12)
         # d1_con, d2_con = (d1_con - CONC_MEAN_STDS["row"][0]) / CONC_MEAN_STDS["row"][1], (d2_con - CONC_MEAN_STDS["col"][0]) / CONC_MEAN_STDS["col"][1]
 
@@ -121,13 +121,13 @@ def pcc(model, cellLineAE, chembertaEncoder, drug_tokenizer, embeddings, cell_li
         pred_and_true['pred_viability'] = pred_and_true.get('pred_viability', []) + [viability_pred]
         pred_and_true['viability'] = pred_and_true.get('viability', []) + [row.viability]
     mean, std = MEAN_STDS[0]
-    true_vals = (np.array(pred_and_true['viability']) * std) + mean
+    true_vals = (np.array(pred_and_true['viability']))
     pred_vals = (np.array(pred_and_true['pred_viability']) * std) + mean
 
     plt.figure(figsize=(8,8))
     plt.scatter(true_vals, pred_vals, label='viability', color='blue')
     pcc = np.corrcoef(true_vals, pred_vals)[0, 1]
-    plt.title(f'Viability Prediction (PCC: {pcc:.4f})')
+    plt.title(f'Viability Prediction (PCC: {pcc:.2f})')
     plt.axline((0,0), slope=1, color='red', linestyle='--', label='PCC Line')
     plt.axis('equal')
     plt.xlabel('True Viability')
@@ -272,7 +272,7 @@ def predict_viabilities_multi_gpu(
     # preds = preds * MEAN_STDS[0][1] + MEAN_STDS[0][0]
 
     df['predicted_viability'] = preds
-    df.drop(columns=['conc_row_n', 'conc_col_n'], inplace=True)
+    # df.drop(columns=['conc_row_n', 'conc_col_n'], inplace=True)
 
     return df
 
@@ -292,7 +292,7 @@ def load_models(path, fold=0):
     chemberta_model = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
     tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
     cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
-    mtlSynergy = MTLSynergy3(WEIGHTS[0], input_dim=MTLSynergy_InputDim+2).to(device)
+    deepViability = DeepViability(WEIGHTS[0], input_dim=DeepViability_InputDim+2).to(device)
     embeddings = torch.load('./data/oneil_almanac_embeddings.pt', map_location=device)
     cell_line_df = pd.read_csv(CCLE_DRUGCOMB_FILTERED, index_col=0)
 
@@ -302,76 +302,21 @@ def load_models(path, fold=0):
     mtl_state_dict = state_dict['model']
 
 
-    mtlSynergy.load_state_dict(mtl_state_dict)
-    mtlSynergy.eval()
+    deepViability.load_state_dict(mtl_state_dict)
+    deepViability.eval()
     cellLineAE.load_state_dict(cellLineAE_state_dict)
     cellLineAE.eval()
     chemberta_model.load_state_dict(chemberta_state_dict)
     chemberta_model.eval()
-    return mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df
+    return deepViability, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df
 
-def mono_and_split(df, split):
-    mono = df[
-        df['drug_col'].isna() |
-        (df['conc_col'] == 0) |
-        (df['drug_row'] == df['drug_col'])
-    ]
-    return pd.concat([mono, split])
-
-def split_mono_combo(df):
-    mono = df[
-        df['drug_col'].isna() |
-        (df['conc_col'] == 0) |
-        (df['drug_row'] == df['drug_col'])
-    ]
-    combo = df.drop(mono.index)
-    return mono, combo
-
-def pcc_from_ready_data(df):
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    true_vals = df['viability'].values
-    pred_vals = df['predicted_viability'].values
-    
-    mean, std = MEAN_STDS[0]
-    true_vals = (true_vals * std) + mean
-    pred_vals = (pred_vals * std) + mean
-
-    pcc = np.corrcoef(true_vals, pred_vals)[0, 1]
-    
-    plt.figure(figsize=(8, 8))
-    
-    hb = plt.hexbin(true_vals, pred_vals, gridsize=100, cmap='Blues', mincnt=1)
-   
-    cb = plt.colorbar(hb, label='Number of Predictions')
-    
-    plt.title(f'Viability Prediction Density (PCC: {pcc:.4f})')
-    
-    plt.axline((0, 0), slope=1, color='red', linestyle='--', label='Identity Line (y=x)')
-    
-    plt.axis('equal')
-    plt.xlabel('True Viability')
-    plt.ylabel('Predicted Viability')
-    
-    plt.legend(loc='upper left')
-    plt.grid(True, linestyle=':', alpha=0.7)
-    
-
-    plt.savefig('viability_pcc_ready.png', bbox_inches='tight', dpi=300)
-    plt.close()
-    
-def print_mse(preds, true_vals):
-    mse = np.mean((preds - true_vals) ** 2)
-    print(f'MSE: {mse:.4f}')
-
+# PCC main
 if __name__ == "__main__":
     oneil_almanac_df = pd.read_csv(
         # './data/oneil_almanac_ccle_filtered.csv',
         # './data/oneil_almanac_ccle_filtered_normalized.csv',
         # './data/processed_loewe_data_mt.csv',
-        # './data/second_fold_test_data.csv',
-        './data/oneil_almanac_ccle_filtered_predictions.csv',
+        './data/first_fold_test_data.csv',
         delimiter=",",
         dtype={
             "drug_row": str,
@@ -382,13 +327,9 @@ if __name__ == "__main__":
             "viability": float,
         },
     )
-    # pcc_from_ready_data(oneil_almanac_df)
-    # mono, combo = split_mono_combo(oneil_almanac_df)
-    # drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
-    # model_path = "./save/chp7"
-    # mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=1)
-    # print_mse(oneil_almanac_df['predicted_viability'].values, oneil_almanac_df['viability'].values)
-    # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
-    # pcc(mtlSynergy, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=combo, n=1000)
-    # pred_df = predict_viabilities_multi_gpu(mtlSynergy, cellLineAE, chemberta_model, tokenizer, oneil_almanac_df, drug_embeddings, batch_size=128)
-    # pred_df.to_csv('./data/oneil_almanac_ccle_filtered_predictions.csv', index=False)
+    drug_embeddings = torch.load(ONEIL_ALMANAC_EMBEDDINGS, map_location=device)
+    model_path = "./save/chp7"
+    deepViability, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df = load_models(model_path, fold=0)
+    # pcc(deepViability, cellLineAE, chemberta_model, tokenizer, embeddings, cell_line_df, df=oneil_almanac_df, n=1000)
+    pred_df = predict_viabilities_multi_gpu(deepViability, cellLineAE, chemberta_model, tokenizer, oneil_almanac_df, drug_embeddings, batch_size=128)
+    pred_df.to_csv('/home/parhamg/projects/def-mirzavan/parhamg/MTLSynergy4/data/oneil_almanac_ccle_filtered_predictions.csv', index=False)

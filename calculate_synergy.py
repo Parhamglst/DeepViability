@@ -9,7 +9,7 @@ import Models
 import numpy as np
 from Models_old import MTLSynergy, MTLSynergy2, ChemBERTaEncoder, CellLineAE, DrugAE
 from Summarize_viability_logs import MEAN_STDS, CONC_MEAN_STDS
-from static.constant import MTLSynergy_InputDim, Ver3_MTLSynergy_InputDim, Ver3_CellAE_OutputDim, CellAE_OutputDim, DrugAE_OutputDim
+from static.constant import DeepViability_InputDim, Ver3_DeepViability_InputDim, Ver3_CellAE_OutputDim, CellAE_OutputDim, DrugAE_OutputDim
 
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -40,7 +40,7 @@ combo_df['loewe_score'] = None
 chemBERTaEncoder = AutoModel.from_pretrained("DeepChem/ChemBERTa-77M-MLM", attn_implementation="eager").to(device)
 tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
 cellLineAE = CellLineAE(output_dim=CellAE_OutputDim).to(device)
-mtlSynergy = Models.MTLSynergy3(WEIGHTS[0], input_dim=MTLSynergy_InputDim+2).to(device)
+model = Models.DeepViability(WEIGHTS[0], input_dim=DeepViability_InputDim+2).to(device)
 
 cellLineAE_state_dict = torch.load(cellAE_path, map_location=device)
 cellLineAE_state_dict = remove_module_prefix(cellLineAE_state_dict)
@@ -54,8 +54,8 @@ chemBERTaEncoder.load_state_dict(chemberta_state_dict)
 chemBERTaEncoder.eval()
 cellLineAE.load_state_dict(cellLineAE_state_dict)
 cellLineAE.eval()
-mtlSynergy.load_state_dict(mtl_state_dict)
-mtlSynergy.eval()
+model.load_state_dict(mtl_state_dict)
+model.eval()
 for index, row in combo_df.iterrows():
     drug_a = row['drug_row']
     drug_b = row['drug_col']

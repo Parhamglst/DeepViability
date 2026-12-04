@@ -16,3 +16,5 @@ heatmap.py
 a.py
 train.sh
 .train.sh.swp
+*.log
+*.sh

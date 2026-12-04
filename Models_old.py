@@ -1,6 +1,6 @@
 import torch
 from torch.nn import Module, Sequential, Linear, ReLU, BatchNorm1d, Dropout, Softmax
-from static.constant import DrugAE_InputDim, DrugAE_OutputDim, CELLAE_InputDim, CellAE_OutputDim, MTLSynergy_InputDim
+from static.constant import DrugAE_InputDim, DrugAE_OutputDim, CELLAE_InputDim, CellAE_OutputDim, DeepViability_InputDim
 from utils.tools import init_weights
 from transformers import AutoTokenizer, AutoModelForMaskedLM
 
@@ -62,7 +62,7 @@ class CellLineAE(Module):
 
 
 class MTLSynergy(Module):
-    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim):
+    def __init__(self, hidden_neurons, input_dim=DeepViability_InputDim):
         super(MTLSynergy, self).__init__() 
         self.drug_cell_line_layer = Sequential(
             Linear(input_dim, hidden_neurons[0]),
@@ -113,7 +113,7 @@ class ChemBERTaEncoder(Module):
         return embeddings
 
 class MTLSynergy2(Module):
-    def __init__(self, hidden_neurons, input_dim=MTLSynergy_InputDim):
+    def __init__(self, hidden_neurons, input_dim=DeepViability_InputDim):
         super(MTLSynergy2, self).__init__() 
         self.drug_cell_line_layer = Sequential(
             Linear(input_dim, hidden_neurons[0]),

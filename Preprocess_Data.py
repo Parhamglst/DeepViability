@@ -30,10 +30,10 @@ DRUGCOMB_COMBINATION_ONLY = './data/DrugComb_combination_only.csv'
 DRUGCOMB_DUPLICATED_REVERSED = './data/DrugComb_duplicated_reversed.csv'
 DOSES = './data/doses_CssSyn2020_1.csv'
 CONC_IC50 = './data/conc_ic50.csv'
+LINCS_RAW = '/home/pareus/nvme0n1p1/GSE92742_Broad_LINCS_Level5_COMPZ.MODZ_n473647x12328.gctx'
 ONEIL = './data/oneil.csv'
 ONEIL_EMBEDDINGS = './data/Oneil_embeddings.pt'
 ONEIL_FILTERED = './data/oneil_filtered.csv'
-ALMANAC_RAW = './data/ALMANAC_raw.csv'
 ALMANAC = './data/ALMANAC.csv'
 ALMANAC_NAMES = './data/ALMANAC_names.csv'
 ALMANAC_EMBEDDINGS = './data/ALMANAC_embeddings.pt'
@@ -42,7 +42,7 @@ ONEIL_ALMANAC = './data/oneil_almanac.csv'
 ONEIL_ALMANAC_CCLE_FILTERED = './data/oneil_almanac_ccle_filtered.csv'
 ONEIL_ALMANAC_EMBEDDINGS = './data/oneil_almanac_embeddings.pt'
 ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED = './data/oneil_almanac_ccle_filtered_normalized.csv'
-ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED_GROUPED = './data/oneil_almanac_ccle_filtered_normalized_grouped.csv'
+
 
 def canonicalize(smiles):
     from rdkit import Chem
@@ -408,14 +408,14 @@ def normalize_drugcomb():
         drugcomb_df.drop(columns=["ic50_row_log"], inplace=True)
     drugcomb_df.to_csv(DRUGCOMB_FILTERED_NORMALIZED, index=False)
 
-# def parse_LINCS():
-#     from cmapPy.pandasGEXpress.parse import parse
-#     gctx = parse(LINCS_RAW)
-#     expr = gctx.data_df
-#     print(f"Shape of expression data: {expr.shape}")
+def parse_LINCS():
+    from cmapPy.pandasGEXpress.parse import parse
+    gctx = parse(LINCS_RAW)
+    expr = gctx.data_df
+    print(f"Shape of expression data: {expr.shape}")
     
-#     meta = gctx.row_metadata_df
-#     print(f"Metadata: {meta}")
+    meta = gctx.row_metadata_df
+    print(f"Metadata: {meta}")
 
 def common_LINCS_drugs():
     drugcomb_df = pd.read_csv(DRUGCOMB_FILTERED_TOKENIZED)
@@ -629,11 +629,7 @@ def tokenize_oneil():
     db['drug_col_smiles'] = db['drug_col'].map(lambda d: get_smiles(d, drug_smiles) if pd.notnull(d) else None)
 
     # Identify rows with missing SMILES and drop them
-    to_drop = db[
-    db['drug_row_smiles'].isna() |
-        ((db['drug_col'].notna()) & db['drug_col_smiles'].isna())
-    ].index
-
+    to_drop = db[db['drug_row_smiles'].isna() | (db['drug_col_smiles'].isna() & db['drug_row_smiles'].isna())].index
     db.drop(index=to_drop, inplace=True)
     
     # Get unique drugs for tokenization
@@ -666,6 +662,15 @@ def filter_oneil():
     db = db[db['drug_col'].isin(embeddings.keys()) | db['drug_col'].isna()]
     db.to_csv(ONEIL_FILTERED, index=False)
     
+def normalize_oneil():
+    db = pd.read_csv(ONEIL)
+    with open("./data/oneil_params.txt", "a") as f:
+        for col in ["viability"]:
+            mean, std = db[col].mean(), db[col].std()
+            f.write(f"{col} mean: {mean}\n")
+            f.write(f"{col} std: {std}\n")
+            db[col] = (db[col] - mean) / std
+    db.to_csv('./data/oneil_normalized.csv', index=False)
 
 def format_file(input_filename=ALMANAC_NAMES, output_filename="./data/ALMANAC_NAMES.csv"):
     """
@@ -712,86 +717,47 @@ def format_file(input_filename=ALMANAC_NAMES, output_filename="./data/ALMANAC_NA
         print(f"An unexpected error occurred: {e}")
 
 def preprocess_almanac():
-    raw_df = pd.read_csv(ALMANAC_RAW, dtype={'NSC1': str, 'CONC1': float, 'NSC2': str, 'CONC2': float, 'PERCENTGROWTH': float, 'PERCENTGROWTHNOTZ': float, 'CELLNAME': str})
-    raw_df = raw_df.rename(columns={'NSC1': 'drug_row', 'CONC1': 'conc_row', 'NSC2': 'drug_col', 'CONC2': 'conc_col', 'PERCENTGROWTHNOTZ': 'viability', 'CELLNAME': 'cell_line_name'})
-    raw_df = raw_df[['drug_row', 'conc_row', 'drug_col', 'conc_col', 'viability', 'cell_line_name']]
-    raw_df['viability'] = pd.to_numeric(raw_df['viability'], errors='coerce')
-    raw_df = raw_df.dropna(subset=['viability'])
+    db = pd.read_csv(ALMANAC, dtype={"drug_row": str, "drug_col": str})
 
-
-    mapping_df = pd.read_csv(
-        ALMANAC_NAMES,
-        delimiter='\t',
-        dtype={'NSC': str, 'Name': str}
-    )
-
-    mapping_df['NSC'] = mapping_df['NSC'].str.strip()
-    mapping = (
-        mapping_df
-        .groupby('NSC')['Name']
-        .apply(list)
-        .to_dict()
-    )
+    mapping = pd.read_csv(ALMANAC_NAMES, delimiter='\t', dtype={"NSC": str, "Name": str})
+    mapping['NSC'] = mapping['NSC'].str.strip()
+    mapping.set_index('NSC', inplace=True)
+    
+    mapping = mapping.groupby('NSC')['Name'].apply(list).to_dict()
     
     tokenizer = RobertaTokenizer.from_pretrained("DeepChem/ChemBERTa-77M-MLM")
         
     drug_smiles = {}
-    
-    def resolve_drug(nsc):
-        if pd.isna(nsc):
-            return pd.Series([None, None])
-        name, smiles = get_smiles_almanac(nsc, drug_smiles, mapping)
-        return pd.Series([name, smiles])
 
     # Apply get_smiles function to fetch all SMILES strings at once
-    raw_df[['drug_row', 'drug_row_smiles']] = raw_df['drug_row'].apply(resolve_drug)
-    raw_df[['drug_col', 'drug_col_smiles']] = raw_df['drug_col'].apply(resolve_drug)
-
+    db['drug_row_smiles'] = db['drug_row'].map(lambda d: get_smiles_almanac(d, drug_smiles, mapping)[1] if pd.notnull(d) else None)
+    db['drug_col_smiles'] = db['drug_col'].map(lambda d: get_smiles_almanac(d, drug_smiles, mapping)[1] if pd.notnull(d) else None)
 
     # Identify rows with missing SMILES and drop them
-    to_drop = raw_df[
-        raw_df['drug_row_smiles'].isna() |
-        ((raw_df['drug_col'].notna()) & raw_df['drug_col_smiles'].isna())
-    ].index
-
-    raw_df.drop(index=to_drop, inplace=True)
+    to_drop = db[db['drug_row_smiles'].isna() | (db['drug_col_smiles'].isna() & db['drug_row_smiles'].isna())].index
+    db.drop(index=to_drop, inplace=True)
     
     # Get unique drugs for tokenization
     drug_name_to_smiles = pd.concat([
-        raw_df[['drug_row', 'drug_row_smiles']]
-            .rename(columns={'drug_row': 'drug', 'drug_row_smiles': 'smiles'}),
-        raw_df[['drug_col', 'drug_col_smiles']]
-            .rename(columns={'drug_col': 'drug', 'drug_col_smiles': 'smiles'})
-    ]).dropna().drop_duplicates()
-
-    drug_name_to_smiles = (
-        drug_name_to_smiles
-        .set_index('drug')['smiles']
-        .to_dict()
-    )
+        db[['drug_row', 'drug_row_smiles']].rename(columns={'drug_row': 'drug', 'drug_row_smiles': 'smiles'}),
+        db[['drug_col', 'drug_col_smiles']].rename(columns={'drug_col': 'drug', 'drug_col_smiles': 'smiles'})
+    ]).dropna().drop_duplicates().set_index('drug')['smiles'].to_dict()
 
     # Tokenize all unique drugs in batch
-    tokenized_output = tokenizer(
-        list(drug_name_to_smiles.values()),
-        return_tensors="pt",
-        padding="max_length",
-        truncation=True
-    )
+    tokenized_output = tokenizer(list(drug_name_to_smiles.values()), return_tensors="pt", padding="max_length", truncation=True)
 
+    # Extract tokenized input_ids (since tokenizer output is a dictionary)
     embeddings = {
         drug: {
             'input_ids': tokenized_output['input_ids'][i],
             'attention_mask': tokenized_output['attention_mask'][i]
         }
-        for i, drug in enumerate(drug_name_to_smiles.keys())
+        for i, (drug, smiles) in enumerate(drug_name_to_smiles.items())
     }
-
-    assert None not in embeddings.values(), "Some ALMANAC drugs failed tokenization"
+    assert None not in embeddings.values(), "Some drugs were not tokenized correctly."
 
     # Save embeddings
-    raw_df.to_csv(ALMANAC, index=False)
     torch.save(embeddings, ALMANAC_EMBEDDINGS)
-
 
 def filter_almanac():
     db = pd.read_csv(ALMANAC, dtype={"drug_row": str, "drug_col": str})
@@ -802,7 +768,6 @@ def filter_almanac():
 
 def combine_all():
     db1 = pd.read_csv(ONEIL_FILTERED, dtype={"drug_row": str, "drug_col": str})
-    db1.drop(columns=['mu/muMax','X/X0'], inplace=True)
     db2 = pd.read_csv(ALMANAC_FILTERED, dtype={"drug_row": str, "drug_col": str, "conc_row": float, "conc_col": float, "viability": float})
     db1[["conc_row", "conc_col"]] = db1[["conc_row", "conc_col"]].mul(1e-6)
     db2["viability"] = db2["viability"].mul(0.01)
@@ -816,6 +781,76 @@ def combine_all():
     combined_embeddings.update({k: v for k, v in embeddings2.items() if k not in combined_embeddings})
     print(len(embeddings1), len(embeddings2), len(combined_embeddings))
     torch.save(combined_embeddings, ONEIL_ALMANAC_EMBEDDINGS)
+
+def count_unique_combinations_oneil_almanac():
+    """
+    Counts unique (drug, drug, cell line) combinations, unique (drug, cell line)
+    single-drug pairs and unique drugs in ONEIL, ALMANAC and their union.
+    Drugs are identified by their tokenized canonical SMILES (ONEIL uses names, ALMANAC
+    uses NSC numbers, so the raw IDs are not comparable). Cell lines are identified by
+    their DepMap ID (falling back to a normalized name if not found in sample_info).
+    Drug pairs are unordered.
+    """
+    def normalize(name):
+        name = re.sub(r'/ATCC$', '', str(name).strip())
+        return re.sub(r'[^A-Z0-9]', '', name.upper())
+
+    sample_info = pd.read_csv(CCLE_MAPPING, usecols=['DepMap_ID', 'stripped_cell_line_name', 'alias'])
+    name_to_id = {}
+    for _, row in sample_info.iterrows():
+        aliases = str(row['alias']).split(',') if pd.notnull(row['alias']) else []
+        for n in aliases:
+            name_to_id.setdefault(normalize(n), row['DepMap_ID'])
+    for _, row in sample_info.iterrows():  # stripped names take priority over aliases
+        if pd.notnull(row['stripped_cell_line_name']):
+            name_to_id[normalize(row['stripped_cell_line_name'])] = row['DepMap_ID']
+
+    def unique_keys(path, embeddings_path, dataset_name):
+        db = pd.read_csv(path, dtype={"drug_row": str, "drug_col": str}, usecols=['cell_line_name', 'drug_row', 'drug_col'])
+        db = db.dropna(subset=['drug_row']).drop_duplicates()
+        embeddings = torch.load(embeddings_path)
+        drug_key = {d: tuple(v['input_ids'][v['attention_mask'].bool()].tolist()) for d, v in embeddings.items()}
+
+        unmatched = set()
+        def cell_key(name):
+            n = normalize(name)
+            if n not in name_to_id:
+                unmatched.add(name)
+            return name_to_id.get(n, n)
+
+        combo = db[db['drug_col'].notna()]
+        mono = db[db['drug_col'].isna()]
+        combos = {
+            (frozenset((drug_key[r], drug_key[c])), cell_key(cl))
+            for cl, r, c in zip(combo['cell_line_name'], combo['drug_row'], combo['drug_col'])
+        }
+        singles = {(drug_key[r], cell_key(cl)) for cl, r in zip(mono['cell_line_name'], mono['drug_row'])}
+        used_drugs = set(db['drug_row']) | set(db['drug_col'].dropna())
+        drugs = {drug_key[d] for d in used_drugs}
+        names = {}
+        for d in used_drugs:
+            names.setdefault(drug_key[d], []).append(d)
+        if unmatched:
+            print(f"{dataset_name}: {len(unmatched)} cell lines without a DepMap ID (matched by normalized name): {sorted(unmatched)}")
+        return combos, singles, drugs, names
+
+    oneil_combos, oneil_singles, oneil_drugs, oneil_names = unique_keys(ONEIL_FILTERED, ONEIL_EMBEDDINGS, "ONEIL")
+    almanac_combos, almanac_singles, almanac_drugs, almanac_names = unique_keys(ALMANAC_FILTERED, ALMANAC_EMBEDDINGS, "ALMANAC")
+
+    for label, oneil, almanac in [("(drug, drug, cell line) combinations", oneil_combos, almanac_combos),
+                                  ("(drug, cell line) single-drug pairs", oneil_singles, almanac_singles),
+                                  ("drugs", oneil_drugs, almanac_drugs)]:
+        print(f"\nUnique {label}:")
+        print(f"  ONEIL:       {len(oneil)}")
+        print(f"  ALMANAC:     {len(almanac)}")
+        print(f"  Sum of both: {len(oneil) + len(almanac)}")
+        print(f"  Combined:    {len(oneil | almanac)}")
+        print(f"  Overlapping: {len(oneil & almanac)}")
+
+    print("\nOverlapping drugs (ONEIL name -> ALMANAC NSC):")
+    for key in sorted(oneil_drugs & almanac_drugs, key=lambda k: sorted(oneil_names[k])):
+        print(f"  {', '.join(sorted(oneil_names[key]))} -> {', '.join(sorted(almanac_names[key]))}")
+    return len(oneil_combos | almanac_combos), len(oneil_singles | almanac_singles), len(oneil_drugs | almanac_drugs)
 
 def cell_line_filter_oneil_almanac():
     db = pd.read_csv(ONEIL_ALMANAC, dtype={"drug_row": str, "drug_col": str})
@@ -855,18 +890,9 @@ def normalize_concentrations():
     db['conc_col'] = (db['conc_col'] - mean_col) / std_col
     db.to_csv(ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED, index=False)
 
-def add_group_columns():
-    db = pd.read_csv(ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED, dtype={"drug_row": str, "drug_col": str})
-    db.drop(columns=['drug_row_smiles', 'drug_col_smiles'], inplace=True)
-    db['is_mono'] = db['drug_col'].isna().astype(int)
-    db['group'] = db['drug_row'].astype(str) + '_' + db['drug_col'].astype(str) + '_' + db['cell_line_name'].astype(str)
-    db.to_csv(ONEIL_ALMANAC_CCLE_FILTERED_NORMALIZED_GROUPED, index=False)
 
 if __name__ == '__main__':
-   preprocess_almanac()
-   filter_almanac()
    combine_all()
    cell_line_filter_oneil_almanac()
    normalize_oneil_almanac()
    normalize_concentrations()
-   add_group_columns()
