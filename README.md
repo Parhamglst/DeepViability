@@ -1,5 +1,23 @@
 # DeepViability
 
+## Reproducing the paper
+
+Source data (download separately, too large to host):
+- NCI-ALMANAC: https://dtp.cancer.gov/ncialmanac/
+- O'Neil: supplementary material of O'Neil et al., Mol Cancer Ther 15:1155 (2016)
+- CCLE expression: DepMap 22Q2, https://depmap.org/portal/
+
+Run `Preprocess_Data.py` to build the filtered corpus (125 compounds,
+64 cell lines), then `get_outer_test_sets.py` to regenerate the 3x3
+nested CV splits. Random seeds and all hyperparameters are in
+`config.yaml`.
+
+Training entry points:
+- `DeepViability_train.py` — two-head configuration (main results)
+- `DeepViability_single_head_train.py` — single-task ablation
+- `DeepViability_single_head_size_ab_train.py` — network-size ablation
+- `DeepViability_BC_ab_train.py` — lambda ablation
+
 ## Initialization
 
 Create a conda environment using python version 3.13.2 and install the packages inside the requirements.txt file using the setup.sh file.
